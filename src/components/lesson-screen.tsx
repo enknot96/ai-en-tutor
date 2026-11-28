@@ -4,19 +4,27 @@ import TutorOrb from "./tutor-orb";
 
 export default function LessonScreen({
   tutorState,
+  status,
   onEnd,
   diagnostics,
 }: {
   tutorState: TutorState;
+  status: string;
   onEnd: () => void;
   diagnostics: ReactNode;
 }) {
+  const poor = status === "disconnected" || status === "failed";
+
   return (
     <>
       <div className="flex justify-center py-8">
-        <TutorOrb state={tutorState} />
+        <TutorOrb
+          state={tutorState}
+          poor={poor}
+        />
       </div>
       <p>{tutorState}</p>
+      {poor && <p>Poor connection</p>}
       <button
         onClick={onEnd}
         className="cursor-pointer"

@@ -95,6 +95,7 @@ export default function Home() {
       ) : (
         <LessonScreen
           tutorState={tutorState}
+          status={status}
           onEnd={endLesson}
           diagnostics={diagnostics}
         />
