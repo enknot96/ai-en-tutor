@@ -42,6 +42,7 @@ export function useLiveSession() {
   const [errorText, setErrorText] = useState("");
   const [track, setTrack] = useState("none");
   const [tutorState, setTutorState] = useState<TutorState>("connecting");
+  const [muted, setMuted] = useState(false);
 
   async function start(lesson: { articleId: string; questions: string[] }) {
     // Must be created right after the tap: iPhone blocks audio otherwise
@@ -54,6 +55,7 @@ export function useLiveSession() {
     setEvents([]);
     setTrack("none");
     setTutorState("connecting");
+    setMuted(false);
 
     try {
       const pc = new RTCPeerConnection();
@@ -83,6 +85,9 @@ export function useLiveSession() {
         setEvents((prev) => [...prev, msg.type].slice(-8));
         console.log(msg.type);
         if (msg.type === "session.started") setTutorState("listening");
+        if (msg.type === "session.input_audio.muted") setMuted(true);
+        if (msg.type === "session.input_audio.unmuted") setMuted(false);
+        if (msg.type === "error") console.error(msg);
       };
 
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -114,6 +119,12 @@ export function useLiveSession() {
     }
   }
 
+  function toggleMute() {
+    if (dcRef.current?.readyState !== "open") return;
+    const type = muted ? "session.input_audio.unmute" : "session.input_audio.mute";
+    dcRef.current.send(JSON.stringify({ type }));
+  }
+
   function stop() {
     // Tell OpenAI we are done, then release the microphone and the connection
     if (dcRef.current?.readyState === "open") {
@@ -129,8 +140,21 @@ export function useLiveSession() {
     pcRef.current = null;
     streamRef.current = null;
     setStatus("stopped");
+    setMuted(false);
     console.log("stopped");
   }
 
-  return { audioRef, status, lastEvent, events, errorText, track, tutorState, start, stop };
+  return {
+    audioRef,
+    status,
+    lastEvent,
+    events,
+    errorText,
+    track,
+    tutorState,
+    muted,
+    start,
+    stop,
+    toggleMute,
+  };
 }

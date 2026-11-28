@@ -7,11 +7,15 @@ export default function LessonScreen({
   status,
   onEnd,
   diagnostics,
+  muted,
+  onToggleMute,
 }: {
   tutorState: TutorState;
   status: string;
   onEnd: () => void;
   diagnostics: ReactNode;
+  muted: boolean;
+  onToggleMute: () => void;
 }) {
   const poor = status === "disconnected" || status === "failed";
 
@@ -25,6 +29,12 @@ export default function LessonScreen({
       </div>
       <p>{tutorState}</p>
       {poor && <p>Poor connection</p>}
+      <button
+        onClick={onToggleMute}
+        className="cursor-pointer"
+      >
+        {muted ? "Unmute" : "Mute"}
+      </button>
       <button
         onClick={onEnd}
         className="cursor-pointer"

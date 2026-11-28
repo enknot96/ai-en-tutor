@@ -9,8 +9,19 @@ import { type Article } from "@/lib/articles/types";
 import { useState } from "react";
 
 export default function Home() {
-  const { audioRef, status, lastEvent, events, errorText, track, tutorState, start, stop } =
-    useLiveSession();
+  const {
+    audioRef,
+    status,
+    lastEvent,
+    events,
+    errorText,
+    track,
+    tutorState,
+    muted,
+    start,
+    stop,
+    toggleMute,
+  } = useLiveSession();
 
   const [selected, setSelected] = useState<Article | null>(null);
   const [questions, setQuestions] = useState<string[]>([]);
@@ -98,6 +109,8 @@ export default function Home() {
           status={status}
           onEnd={endLesson}
           diagnostics={diagnostics}
+          muted={muted}
+          onToggleMute={toggleMute}
         />
       )}
       <audio
