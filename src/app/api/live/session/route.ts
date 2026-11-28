@@ -7,6 +7,9 @@ import { cookies } from "next/headers";
 
 const MAX_SDP_LENGTH = 50_000;
 
+// GPT-Live voice.
+const LIVE_VOICE = "marin";
+
 // GPT-Live has no response.create, so the tutor is told to speak first here
 const GREETING_PROMPT =
   "Start the lesson now with the warm-up: one short greeting and one light small-talk question.";
@@ -55,7 +58,7 @@ export async function POST(request: Request) {
       session: {
         model: MODELS.live,
         instructions,
-        audio: { output: { voice: "marin" } },
+        audio: { output: { voice: LIVE_VOICE } },
         input: [
           {
             type: "message",
