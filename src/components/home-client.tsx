@@ -8,10 +8,11 @@ import ThemeToggle from "@/components/theme-toggle";
 import { useCascadeSession } from "@/hooks/use-cascade-session";
 import { useLiveSession } from "@/hooks/use-live-session";
 import { type Article } from "@/lib/articles/types";
+import { authClient } from "@/lib/auth-client";
 import { DEFAULT_ENGINE, type EngineKind, type TtsKey } from "@/lib/config";
 import { useState } from "react";
 
-export default function Home() {
+export default function HomeClient() {
   // The hook results are taken apart right here, because the lint rule for refs
   // does not allow reading fields of an object that holds a ref during render
   const {
@@ -74,7 +75,7 @@ export default function Home() {
 
   async function logout() {
     stopAll();
-    await fetch("/api/auth/logout", { method: "POST" });
+    await authClient.signOut();
     // Full reload clears client state on logout (Next.js "Preserving UI state" guide)
     // eslint-disable-next-line @next/next/no-location-assign-relative-destination
     window.location.href = "/login";
