@@ -1,8 +1,13 @@
 import { getSessionCookie } from "better-auth/cookies";
 import { type NextRequest, NextResponse } from "next/server";
 
+// Pages that need no login: the login page and the public pages (about, privacy, terms)
+const PUBLIC_PAGES = new Set(["/login", "/about", "/privacy", "/terms"]);
+
 function isPublicPath(pathname: string): boolean {
-  return pathname === "/login" || pathname.startsWith("/api/auth/") || pathname === "/api/health";
+  return (
+    PUBLIC_PAGES.has(pathname) || pathname.startsWith("/api/auth/") || pathname === "/api/health"
+  );
 }
 
 // Only checks that a session cookie exists, to send visitors to /login quickly.

@@ -1,6 +1,7 @@
 "use client";
 
 import { authClient } from "@/lib/auth-client";
+import Link from "next/link";
 import { useState } from "react";
 
 export default function LoginPage() {
@@ -21,6 +22,17 @@ export default function LoginPage() {
       >
         Sign in with Google
       </button>
+      <nav className="flex gap-4 text-sm opacity-70">
+        <Link href="/about" className="underline underline-offset-2">
+          サービス紹介
+        </Link>
+        <Link href="/privacy" className="underline underline-offset-2">
+          プライバシーポリシー
+        </Link>
+        <Link href="/terms" className="underline underline-offset-2">
+          利用規約
+        </Link>
+      </nav>
     </main>
   );
 }
