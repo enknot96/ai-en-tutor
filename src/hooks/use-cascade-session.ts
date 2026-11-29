@@ -1,9 +1,9 @@
-import { MIN_SPEECH_MS, SILENCE_MS, USD_TO_JPY, type TtsKey } from "@/lib/config";
+import { HEARTBEAT_SEC, MIN_SPEECH_MS, SILENCE_MS, USD_TO_JPY, type TtsKey } from "@/lib/config";
 import { type TutorState } from "@/lib/lesson/tutor-state";
 import { AudioQueue } from "@/lib/voice/audio-queue";
 import { encodeWav } from "@/lib/voice/wav";
 import type { MicVAD } from "@ricky0123/vad-web";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 // "translation" is the Japanese text under the tutor's lines (shown on screen only, never spoken)
 export type Caption = { role: "user" | "assistant" | "translation"; text: string; sos?: boolean };
@@ -13,6 +13,11 @@ export type Phase = "your-turn" | "hearing" | "thinking" | "speaking";
 
 type HistoryItem = { role: "user" | "assistant"; text: string };
 type Options = { ttsKey: TtsKey; useAck: boolean };
+// Why the hook ended the lesson by itself: the daily time is used up, or the server no longer has the lesson
+export type EndReason = "limit" | "lost";
+
+const LIMIT_TEXT = "Today's time is used up";
+const JSON_HEADERS = { "Content-Type": "application/json" };
 
 // One request to /api/lesson/turn
 type Turn = {
@@ -58,13 +63,13 @@ export function useCascadeSession() {
   const vadRef = useRef<MicVAD | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const historyRef = useRef<HistoryItem[]>([]);
-  const lessonRef = useRef<{
-    id: string;
-    articleId: string;
-    questions: string[];
-    options: Options;
-  } | null>(null);
-  const lessonSentRef = useRef(false);
+  // The id comes from /api/lesson/start. The article and the questions stay on the server
+  const lessonRef = useRef<{ id: string; options: Options } | null>(null);
+  const onEndedRef = useRef<((reason: EndReason) => void) | null>(null);
+  // Time left in today's limit. The deadline is a clock time, so a throttled timer does not drift
+  const deadlineRef = useRef(0);
+  const tickRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const pingRef = useRef<ReturnType<typeof setInterval> | null>(null);
   // Learner audio of the current turn. Kept until the turn is committed, so a pause in the
   // middle of a thought is sent together with what comes after it
   const segmentsRef = useRef<Float32Array[]>([]);
@@ -93,6 +98,71 @@ export function useCascadeSession() {
   const [captions, setCaptions] = useState<Caption[]>([]);
   const [translating, setTranslating] = useState(false);
   const [metricsLines, setMetricsLines] = useState<string[]>([]);
+  const [remainingSec, setRemainingSec] = useState<number | null>(null);
+
+  // Stops the timers when the page goes away
+  useEffect(() => {
+    return () => {
+      if (tickRef.current) clearInterval(tickRef.current);
+      if (pingRef.current) clearInterval(pingRef.current);
+    };
+  }, []);
+
+  function clearTimers() {
+    if (tickRef.current) clearInterval(tickRef.current);
+    if (pingRef.current) clearInterval(pingRef.current);
+    tickRef.current = null;
+    pingRef.current = null;
+  }
+
+  // The server's number replaces the local countdown
+  function syncRemaining(sec: number) {
+    deadlineRef.current = Date.now() + sec * 1000;
+    setRemainingSec(sec);
+  }
+
+  // The hook ends the lesson itself: stops everything and tells the screen to leave the lesson
+  function endBy(reason: EndReason, message: string) {
+    const onEnded = onEndedRef.current;
+    stop();
+    setErrorText(message);
+    onEnded?.(reason);
+  }
+
+  // Counts down every second and tells the server every HEARTBEAT_SEC that the learner is still here
+  function startTimers(lessonId: string) {
+    clearTimers();
+    tickRef.current = setInterval(() => {
+      const left = Math.max(0, Math.ceil((deadlineRef.current - Date.now()) / 1000));
+      setRemainingSec(left);
+      if (left <= 0) endBy("limit", LIMIT_TEXT);
+    }, 1000);
+    pingRef.current = setInterval(() => {
+      void ping(lessonId);
+    }, HEARTBEAT_SEC * 1000);
+  }
+
+  async function ping(lessonId: string) {
+    try {
+      const res = await fetch("/api/lesson/ping", {
+        method: "POST",
+        headers: JSON_HEADERS,
+        body: JSON.stringify({ lessonId }),
+      });
+      // The lesson ended somewhere else (a new lesson in another tab)
+      if (res.status === 404) {
+        if (lessonRef.current?.id === lessonId) endBy("lost", "The lesson has ended");
+        return;
+      }
+      if (!res.ok) return;
+      const data = await res.json();
+      if (lessonRef.current?.id !== lessonId) return;
+      syncRemaining(data.remainingSec);
+      if (data.remainingSec <= 0) endBy("limit", LIMIT_TEXT);
+    } catch {
+      // A bad connection: the local countdown goes on and the next beat tries again
+    }
+  }
 
   function note(type: string) {
     setLastEvent(type);
@@ -266,15 +336,8 @@ export function useCascadeSession() {
     };
     activeRef.current = turn;
 
-    const meta = {
-      lessonId: lesson.id,
-      ttsModel: lesson.options.ttsKey,
-      history: historyRef.current,
-      // Only the first request carries the article, the server keeps the lesson after that
-      ...(lessonSentRef.current
-        ? {}
-        : { articleId: lesson.articleId, questions: lesson.questions }),
-    };
+    // The server has the article, the questions and the TTS model since /api/lesson/start
+    const meta = { lessonId: lesson.id, history: historyRef.current };
     const form = new FormData();
     form.append("meta", JSON.stringify(meta));
     if (samples) form.append("audio", encodeWav(samples), "turn.wav");
@@ -282,12 +345,22 @@ export function useCascadeSession() {
     const tRequest = performance.now();
     try {
       const res = await fetch("/api/lesson/turn", { method: "POST", body: form, signal: ac.signal });
+      if (res.status === 429) {
+        if (activeRef.current === turn) activeRef.current = null;
+        endBy("limit", LIMIT_TEXT);
+        return;
+      }
+      // The lesson is not active any more, or the server forgot it (restart)
+      if (res.status === 404 || res.status === 410) {
+        if (activeRef.current === turn) activeRef.current = null;
+        endBy("lost", "The lesson has ended. Please start again");
+        return;
+      }
       if (!res.ok || !res.body) {
         setErrorText(`turn failed: ${res.status}`);
         if (activeRef.current === turn) activeRef.current = null;
         return;
       }
-      lessonSentRef.current = true;
 
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
@@ -339,7 +412,12 @@ export function useCascadeSession() {
     void runTurn(concat(segmentsRef.current));
   }
 
-  async function start(lesson: { articleId: string; questions: string[] }, options: Options) {
+  // onEnded is called when the hook ends the lesson itself (time is up, the lesson is gone)
+  async function start(
+    lesson: { articleId: string; questions: string[] },
+    options: Options,
+    onEnded?: (reason: EndReason) => void,
+  ) {
     // Created right after the tap: iPhone blocks audio otherwise. The VAD shares it
     const ctx = new AudioContext();
     ctxRef.current = ctx;
@@ -357,7 +435,9 @@ export function useCascadeSession() {
     historyRef.current = [];
     segmentsRef.current = [];
     activeRef.current = null;
-    lessonSentRef.current = false;
+    clearTimers();
+    onEndedRef.current = onEnded ?? null;
+    setRemainingSec(null);
     silenceAtRef.current = null;
     turnCountRef.current = 0;
     totalRef.current = {
@@ -370,9 +450,28 @@ export function useCascadeSession() {
       sttSec: 0,
     };
     startedAtRef.current = performance.now();
-    lessonRef.current = { id: crypto.randomUUID(), ...lesson, options };
+    lessonRef.current = null;
 
     try {
+      // Before anything is loaded: the server checks today's time and makes the lesson
+      const res = await fetch("/api/lesson/start", {
+        method: "POST",
+        headers: JSON_HEADERS,
+        body: JSON.stringify({ ...lesson, ttsModel: options.ttsKey }),
+      });
+      if (res.status === 429) {
+        setErrorText(LIMIT_TEXT);
+        setRemainingSec(0);
+        return false;
+      }
+      if (!res.ok) {
+        setErrorText(`start failed: ${res.status}`);
+        return false;
+      }
+      const started = await res.json();
+      lessonRef.current = { id: started.lessonId, options };
+      syncRemaining(started.remainingSec);
+
       setupQueue(ctx);
       if (options.useAck) await loadAcks();
 
@@ -399,6 +498,7 @@ export function useCascadeSession() {
 
       setStatus("connected");
       setTutorState("listening");
+      startTimers(started.lessonId);
       void runTurn(null); // the tutor speaks first
       return true;
     } catch (err) {
@@ -421,7 +521,7 @@ export function useCascadeSession() {
       const res = await fetch("/api/lesson/translate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: lines.join(" ") }),
+        body: JSON.stringify({ text: lines.join(" "), lessonId: lessonRef.current?.id }),
       });
       if (!res.ok) {
         setErrorText(`translate failed: ${res.status}`);
@@ -457,6 +557,18 @@ export function useCascadeSession() {
   }
 
   function stop() {
+    // Not awaited: the lesson time is counted up to the last activity anyway. keepalive lets it
+    // finish when the page closes
+    const lesson = lessonRef.current;
+    if (lesson) {
+      void fetch("/api/lesson/end", {
+        method: "POST",
+        keepalive: true,
+        headers: JSON_HEADERS,
+        body: JSON.stringify({ lessonId: lesson.id }),
+      }).catch(() => {});
+    }
+    clearTimers();
     abortRef.current?.abort();
     queueRef.current?.stop();
     const vad = vadRef.current;
@@ -484,6 +596,7 @@ export function useCascadeSession() {
     captions,
     metricsLines,
     translating,
+    remainingSec,
     start,
     stop,
     toggleMute,
