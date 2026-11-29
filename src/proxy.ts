@@ -1,17 +1,17 @@
+import { getSessionCookie } from "better-auth/cookies";
 import { type NextRequest, NextResponse } from "next/server";
-import { SESSION_COOKIE, verifySessionToken } from "./lib/auth/session";
 
 function isPublicPath(pathname: string): boolean {
   return pathname === "/login" || pathname.startsWith("/api/auth/") || pathname === "/api/health";
 }
 
+// Only checks that a session cookie exists, to send visitors to /login quickly.
+// It does NOT prove the session is valid: each API route calls getUser() for that
 export async function proxy(request: NextRequest) {
   const pathname = request.nextUrl.pathname;
   if (isPublicPath(pathname)) return NextResponse.next();
 
-  // undefined if not logged in
-  const token = request.cookies.get(SESSION_COOKIE)?.value;
-  if (await verifySessionToken(token)) return NextResponse.next();
+  if (getSessionCookie(request)) return NextResponse.next();
 
   if (pathname.startsWith("/api/")) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });

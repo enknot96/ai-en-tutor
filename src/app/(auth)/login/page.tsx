@@ -1,49 +1,26 @@
 "use client";
 
-import { useState, type SubmitEvent } from "react";
+import { authClient } from "@/lib/auth-client";
+import { useState } from "react";
 
 export default function LoginPage() {
-  const [error, setError] = useState("");
+  const [pending, setPending] = useState(false);
 
-  async function onSubmit(e: SubmitEvent<HTMLFormElement>) {
-    e.preventDefault();
-    setError("");
-
-    const password = new FormData(e.currentTarget).get("password");
-    const res = await fetch("/api/auth/login", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ password }),
-    });
-
-    if (res.ok) {
-      // Full reload so the new cookie is sent and proxy runs again（simpler than router.push）
-      // eslint-disable-next-line @next/next/no-location-assign-relative-destination
-      window.location.href = "/";
-      return;
-    }
-
-    if (res.status === 429) {
-      setError("Too many attempts. Try again later");
-    } else if (res.status === 401) {
-      setError("Invalid password");
-    } else {
-      setError("Login failed");
-    }
+  async function signIn() {
+    setPending(true);
+    // Goes to Google and comes back to "/". The page there sends new learners to onboarding
+    await authClient.signIn.social({ provider: "google", callbackURL: "/" });
   }
 
   return (
-    <main className="px-4 py-4">
-      <form onSubmit={onSubmit}>
-        <input
-          type="password"
-          name="password"
-          className="border"
-          autoComplete="current-password"
-        />
-        <button type="submit">Login</button>
-        {error && <p className="text-red-600">{error}</p>}
-      </form>
+    <main className="flex min-h-dvh flex-col items-center justify-center gap-4 px-4">
+      <button
+        onClick={signIn}
+        disabled={pending}
+        className="cursor-pointer rounded border border-foreground/30 px-4 py-2 disabled:cursor-wait disabled:opacity-50"
+      >
+        Sign in with Google
+      </button>
     </main>
   );
 }
