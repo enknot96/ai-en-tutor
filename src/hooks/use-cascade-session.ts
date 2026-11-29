@@ -1,0 +1,405 @@
+import { MIN_SPEECH_MS, SILENCE_MS, USD_TO_JPY, type TtsKey } from "@/lib/config";
+import { type TutorState } from "@/lib/lesson/tutor-state";
+import { AudioQueue } from "@/lib/voice/audio-queue";
+import { encodeWav } from "@/lib/voice/wav";
+import type { MicVAD } from "@ricky0123/vad-web";
+import { useRef, useState } from "react";
+
+export type Caption = { role: "user" | "assistant"; text: string; sos?: boolean };
+
+type HistoryItem = { role: "user" | "assistant"; text: string };
+type Options = { ttsKey: TtsKey; useAck: boolean };
+
+// One request to /api/lesson/turn
+type Turn = {
+  userText: string | null;
+  spoken: string[]; // sentences whose sound has started
+  fullReply: string;
+  replyStarted: boolean;
+  serverDone: boolean;
+  committed: boolean;
+};
+
+// Pre-recorded short reactions (made by scripts/make-acks.ts)
+const ACK_FILES = ["/ack/1.mp3", "/ack/2.mp3", "/ack/3.mp3"];
+
+function concat(parts: Float32Array[]): Float32Array {
+  const out = new Float32Array(parts.reduce((n, p) => n + p.length, 0));
+  let offset = 0;
+  for (const p of parts) {
+    out.set(p, offset);
+    offset += p.length;
+  }
+  return out;
+}
+
+function base64ToBuffer(base64: string): ArrayBuffer {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes.buffer;
+}
+
+const sec = (ms: number | null | undefined) => (ms == null ? "-" : (ms / 1000).toFixed(1));
+
+// Same shape as useLiveSession, so the lesson screen does not care which engine runs
+export function useCascadeSession() {
+  const audioRef = useRef<HTMLAudioElement>(null); // unused here, kept for the same shape
+
+  const ctxRef = useRef<AudioContext | null>(null);
+  const queueRef = useRef<AudioQueue | null>(null);
+  const vadRef = useRef<MicVAD | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const historyRef = useRef<HistoryItem[]>([]);
+  const lessonRef = useRef<{
+    id: string;
+    articleId: string;
+    questions: string[];
+    options: Options;
+  } | null>(null);
+  const lessonSentRef = useRef(false);
+  // Learner audio of the current turn. Kept until the turn is committed, so a pause in the
+  // middle of a thought is sent together with what comes after it
+  const segmentsRef = useRef<Float32Array[]>([]);
+  const activeRef = useRef<Turn | null>(null);
+  const ackRef = useRef<ArrayBuffer[]>([]);
+  const silenceAtRef = useRef<number | null>(null);
+  // Filled when the first sound starts, read when the "done" event brings the server numbers
+  const pendingPerceived = useRef<{ afterSilence: number | null; sinceRequest: number } | null>(
+    null,
+  );
+  const turnCountRef = useRef(0);
+  const totalRef = useRef({ usd: 0, chars: 0, tokensIn: 0, tokensOut: 0, sttSec: 0 });
+
+  const [status, setStatus] = useState("idle");
+  const [lastEvent, setLastEvent] = useState("-");
+  const [events, setEvents] = useState<string[]>([]);
+  const [errorText, setErrorText] = useState("");
+  const [tutorState, setTutorState] = useState<TutorState>("connecting");
+  const [muted, setMuted] = useState(false);
+  const [captions, setCaptions] = useState<Caption[]>([]);
+  const [metricsLines, setMetricsLines] = useState<string[]>([]);
+
+  function note(type: string) {
+    setLastEvent(type);
+    setEvents((prev) => [...prev, type].slice(-8));
+  }
+
+  function addCaption(caption: Caption) {
+    setCaptions((prev) => [...prev, caption].slice(-20));
+  }
+
+  // Save the turn into the history that goes to the server with the next request
+  function commit(partial: boolean) {
+    const turn = activeRef.current;
+    if (!turn || turn.committed) return;
+    turn.committed = true;
+    if (turn.userText) historyRef.current.push({ role: "user", text: turn.userText });
+    const reply = partial ? turn.spoken.join(" ") : turn.fullReply;
+    if (reply) historyRef.current.push({ role: "assistant", text: reply });
+    // The learner's audio was used up by this turn
+    if (turn.userText) segmentsRef.current = [];
+  }
+
+  function setupQueue(ctx: AudioContext) {
+    const queue = new AudioQueue(ctx);
+    queue.onIdle = () => {
+      setTutorState("listening");
+      const turn = activeRef.current;
+      if (turn?.serverDone) {
+        commit(false);
+        activeRef.current = null;
+      }
+    };
+    queueRef.current = queue;
+  }
+
+  async function loadAcks() {
+    const loaded = await Promise.all(
+      ACK_FILES.map(async (file) => {
+        const res = await fetch(file).catch(() => null);
+        return res?.ok ? res.arrayBuffer() : null;
+      }),
+    );
+    ackRef.current = loaded.filter((b): b is ArrayBuffer => b !== null);
+    note(`acks: ${ackRef.current.length}`);
+  }
+
+  function playAck() {
+    const list = ackRef.current;
+    if (list.length === 0) return;
+    // decodeAudioData takes over the buffer, so give it a copy
+    const buffer = list[Math.floor(Math.random() * list.length)].slice(0);
+    queueRef.current?.enqueue(buffer);
+  }
+
+  function handleEvent(turn: Turn, ev: Record<string, unknown>, tRequest: number) {
+    const type = ev.type as string;
+    note(type);
+
+    if (type === "transcript") {
+      turn.userText = ev.text as string;
+      addCaption({ role: "user", text: ev.text as string, sos: ev.is_sos === true });
+    } else if (type === "audio") {
+      const text = ev.text as string;
+      queueRef.current?.enqueue(base64ToBuffer(ev.data as string), () => {
+        if (activeRef.current !== turn) return;
+        const first = !turn.replyStarted;
+        turn.replyStarted = true;
+        turn.spoken.push(text);
+        setTutorState("speaking");
+        addCaption({ role: "assistant", text });
+        if (first) {
+          const now = performance.now();
+          const afterSilence = silenceAtRef.current === null ? null : now - silenceAtRef.current;
+          const sinceRequest = now - tRequest;
+          note(`first sound ${sec(afterSilence ?? sinceRequest)}s`);
+          pendingPerceived.current = { afterSilence, sinceRequest };
+        }
+      });
+    } else if (type === "empty") {
+      segmentsRef.current = [];
+      activeRef.current = null;
+      setTutorState("listening");
+    } else if (type === "error") {
+      setErrorText(String(ev.message));
+      activeRef.current = null;
+      setTutorState("listening");
+    } else if (type === "done") {
+      turn.fullReply = ev.reply as string;
+      turn.serverDone = true;
+      recordMetrics(ev.metrics as Record<string, unknown>);
+      if (!queueRef.current?.active) {
+        commit(false);
+        activeRef.current = null;
+      }
+    }
+  }
+
+  function recordMetrics(m: Record<string, unknown>) {
+    const cost = m.cost_usd as { total: number };
+    const total = totalRef.current;
+    total.usd += cost.total;
+    total.chars += m.tts_chars as number;
+    total.tokensIn += m.input_tokens as number;
+    total.tokensOut += m.output_tokens as number;
+    total.sttSec += m.stt_sec as number;
+    turnCountRef.current += 1;
+
+    const p = pendingPerceived.current;
+    pendingPerceived.current = null;
+    const perceived =
+      p === null
+        ? "-"
+        : p.afterSilence === null
+          ? `${sec(p.sinceRequest)}s (greeting)`
+          : `${sec(p.afterSilence)}s after silence (+${sec(SILENCE_MS)}s wait = ${sec(
+              p.afterSilence + SILENCE_MS,
+            )}s)`;
+    const line =
+      `#${turnCountRef.current} voice ${perceived} | stt ${sec(m.stt_ms as number)} ` +
+      `llm1st ${sec(m.llm_first_token_ms as number | null)} tts1st ${sec(
+        m.tts_first_ms as number | null,
+      )} server ${sec(m.server_total_ms as number)} | ¥${(cost.total * USD_TO_JPY).toFixed(2)}`;
+    const sum =
+      `total ¥${(total.usd * USD_TO_JPY).toFixed(1)} | tts ${total.chars} chars | ` +
+      `llm ${total.tokensIn}/${total.tokensOut} tok | stt ${total.sttSec.toFixed(0)}s`;
+    console.log("turn metrics:", line, "|", sum);
+    setMetricsLines((prev) => [...prev.filter((l) => !l.startsWith("total ")), line, sum].slice(-8));
+  }
+
+  async function runTurn(samples: Float32Array | null) {
+    const lesson = lessonRef.current;
+    if (!lesson) return;
+
+    abortRef.current?.abort();
+    const ac = new AbortController();
+    abortRef.current = ac;
+    const turn: Turn = {
+      userText: null,
+      spoken: [],
+      fullReply: "",
+      replyStarted: false,
+      serverDone: false,
+      committed: false,
+    };
+    activeRef.current = turn;
+    pendingPerceived.current = null;
+
+    const meta = {
+      lessonId: lesson.id,
+      ttsModel: lesson.options.ttsKey,
+      history: historyRef.current,
+      // Only the first request carries the article, the server keeps the lesson after that
+      ...(lessonSentRef.current
+        ? {}
+        : { articleId: lesson.articleId, questions: lesson.questions }),
+    };
+    const form = new FormData();
+    form.append("meta", JSON.stringify(meta));
+    if (samples) form.append("audio", encodeWav(samples), "turn.wav");
+
+    const tRequest = performance.now();
+    try {
+      const res = await fetch("/api/lesson/turn", { method: "POST", body: form, signal: ac.signal });
+      if (!res.ok || !res.body) {
+        setErrorText(`turn failed: ${res.status}`);
+        if (activeRef.current === turn) activeRef.current = null;
+        return;
+      }
+      lessonSentRef.current = true;
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let newline: number;
+        while ((newline = buffer.indexOf("\n")) >= 0) {
+          const line = buffer.slice(0, newline).trim();
+          buffer = buffer.slice(newline + 1);
+          if (line) handleEvent(turn, JSON.parse(line), tRequest);
+        }
+      }
+    } catch (e) {
+      if (ac.signal.aborted) return; // replaced by a newer turn or a barge-in
+      setErrorText(e instanceof Error ? `${e.name}: ${e.message}` : String(e));
+      if (activeRef.current === turn) activeRef.current = null;
+    }
+  }
+
+  function onSpeechRealStart() {
+    const queue = queueRef.current;
+    const turn = activeRef.current;
+    if (queue?.isSounding) {
+      queue.stop();
+      abortRef.current?.abort();
+      if (turn?.replyStarted) {
+        // The learner talked over the tutor: keep only what was already spoken
+        commit(true);
+        note("barge-in");
+      }
+      activeRef.current = null;
+      setTutorState("listening");
+    } else if (turn && !turn.replyStarted) {
+      // The learner kept talking before any reply sound: send both parts together
+      abortRef.current?.abort();
+      activeRef.current = null;
+    }
+  }
+
+  function onSpeechEnd(audio: Float32Array) {
+    silenceAtRef.current = performance.now();
+    segmentsRef.current.push(audio);
+    if (lessonRef.current?.options.useAck) playAck();
+    note("speech end");
+    void runTurn(concat(segmentsRef.current));
+  }
+
+  async function start(lesson: { articleId: string; questions: string[] }, options: Options) {
+    // Created right after the tap: iPhone blocks audio otherwise. The VAD shares it
+    const ctx = new AudioContext();
+    ctxRef.current = ctx;
+    void ctx.resume();
+
+    setErrorText("");
+    setLastEvent("");
+    setEvents([]);
+    setCaptions([]);
+    setMetricsLines([]);
+    setMuted(false);
+    setTutorState("connecting");
+    setStatus("connecting");
+    historyRef.current = [];
+    segmentsRef.current = [];
+    activeRef.current = null;
+    lessonSentRef.current = false;
+    silenceAtRef.current = null;
+    turnCountRef.current = 0;
+    totalRef.current = { usd: 0, chars: 0, tokensIn: 0, tokensOut: 0, sttSec: 0 };
+    lessonRef.current = { id: crypto.randomUUID(), ...lesson, options };
+
+    try {
+      setupQueue(ctx);
+      if (options.useAck) await loadAcks();
+
+      // Loaded here, not at the top, because it needs the browser
+      const { MicVAD } = await import("@ricky0123/vad-web");
+      const vad = await MicVAD.new({
+        audioContext: ctx,
+        model: "v6",
+        redemptionMs: SILENCE_MS,
+        minSpeechMs: MIN_SPEECH_MS,
+        // The "I'm done" button pauses the VAD, which sends the speech so far
+        submitUserSpeechOnPause: true,
+        onSpeechRealStart,
+        onSpeechEnd,
+      });
+      vadRef.current = vad;
+      await vad.start();
+
+      setStatus("connected");
+      setTutorState("listening");
+      void runTurn(null); // the tutor speaks first
+      return true;
+    } catch (err) {
+      console.error(err);
+      setErrorText(err instanceof Error ? `${err.name}: ${err.message}` : String(err));
+      return false;
+    }
+  }
+
+  async function toggleMute() {
+    const vad = vadRef.current;
+    if (!vad) return;
+    if (muted) {
+      await vad.start();
+      setMuted(false);
+    } else {
+      await vad.pause();
+      setMuted(true);
+    }
+  }
+
+  // The "I'm done" button: do not wait for the silence timer
+  async function finishTurn() {
+    const vad = vadRef.current;
+    if (!vad || muted) return;
+    await vad.pause();
+    await vad.start();
+  }
+
+  function stop() {
+    abortRef.current?.abort();
+    queueRef.current?.stop();
+    const vad = vadRef.current;
+    vadRef.current = null;
+    void vad?.destroy().catch(() => {});
+    void ctxRef.current?.close().catch(() => {});
+    ctxRef.current = null;
+    queueRef.current = null;
+    activeRef.current = null;
+    lessonRef.current = null;
+    setStatus("stopped");
+    setMuted(false);
+  }
+
+  return {
+    audioRef,
+    status,
+    lastEvent,
+    events,
+    errorText,
+    track: "n/a",
+    tutorState,
+    muted,
+    captions,
+    metricsLines,
+    start,
+    stop,
+    toggleMute,
+    finishTurn,
+  };
+}
