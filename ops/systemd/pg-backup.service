@@ -1,0 +1,9 @@
+# /etc/systemd/system/pg-backup.service
+[Unit]
+Description=Dump the piyo database
+After=postgresql.service
+
+[Service]
+Type=oneshot
+User=postgres
+ExecStart=/usr/local/bin/pg-backup.sh

@@ -1,0 +1,12 @@
+# /etc/systemd/system/pg-backup.timer
+# 04:00 every day. The server restarts at 03:00 after kernel updates, so this runs after that.
+# Persistent=true runs a missed dump at the next start
+[Unit]
+Description=Dump the piyo database every day
+
+[Timer]
+OnCalendar=*-*-* 04:00:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
