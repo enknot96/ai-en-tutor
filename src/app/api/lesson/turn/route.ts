@@ -5,7 +5,6 @@ import {
   isTtsKey,
   MAX_REPLY_TOKENS,
   PRICES,
-  TTS_CREDITS_PER_CHAR,
   TTS_MODELS,
   type TtsKey,
 } from "@/lib/config";
@@ -225,7 +224,7 @@ export async function POST(request: Request) {
         const usage = await result.totalUsage;
         const inputTokens = usage.inputTokens ?? 0;
         const outputTokens = usage.outputTokens ?? 0;
-        const ttsCredits = ttsChars * TTS_CREDITS_PER_CHAR;
+        const ttsCredits = ttsChars * TTS_MODELS[meta.ttsKey].creditsPerChar;
         const cost = {
           stt: (sttSec / 60) * PRICES.sttPerMin,
           llm:
