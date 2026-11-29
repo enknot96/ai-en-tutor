@@ -3,6 +3,7 @@ import { GuardianSource } from "@/lib/articles/guardian";
 import { getUser } from "@/lib/auth/get-user";
 import { buildTutorInstructions } from "@/lib/lesson/instructions";
 import { QUESTION_COUNT } from "@/lib/lesson/questions";
+import { getProfile } from "@/lib/lesson/usage";
 
 const MAX_SDP_LENGTH = 50_000;
 
@@ -21,8 +22,16 @@ const GREETING_PROMPT =
   "Start the lesson now with the warm-up: one short greeting and one light small-talk question.";
 
 export async function POST(request: Request) {
-  if (!(await getUser())) {
+  const user = await getUser();
+  if (!user) {
     return Response.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
+  // GPT-Live costs about four times as much and its time is not counted, so only the owner with
+  // the live override may use it
+  const profile = await getProfile(user.id);
+  if (profile?.engineOverride !== "live") {
+    return Response.json({ error: "Forbidden" }, { status: 403 });
   }
 
   const apiKey = process.env.OPENAI_API_KEY;
