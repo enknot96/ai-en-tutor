@@ -288,7 +288,7 @@ sudo install -d -o postgres -g postgres -m 700 /var/backups/pg
 sudo cp ops/systemd/pg-backup.service ops/systemd/pg-backup.timer /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now pg-backup.timer
-sudo systemctl start pg-backup.service && ls -l /var/backups/pg
+sudo systemctl start pg-backup.service && sudo ls -l /var/backups/pg      # フォルダーは postgres だけが読める（700）ので sudo が要る
 systemctl list-timers | grep pg-backup
 ```
 
@@ -296,7 +296,7 @@ systemctl list-timers | grep pg-backup
 
 ```bash
 sudo -u postgres createdb piyo_restore_test
-gunzip -c /var/backups/pg/piyo-<日時>.sql.gz | sudo -u postgres psql -d piyo_restore_test -q
+sudo gunzip -c /var/backups/pg/piyo-<日時>.sql.gz | sudo -u postgres psql -d piyo_restore_test -q
 sudo -u postgres psql -d piyo_restore_test -c '\dt'
 sudo -u postgres dropdb piyo_restore_test
 ```
