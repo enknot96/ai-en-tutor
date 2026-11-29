@@ -1,3 +1,4 @@
+import { type Caption } from "@/hooks/use-cascade-session";
 import { type TutorState } from "@/lib/lesson/tutor-state";
 import { ReactNode } from "react";
 import TutorOrb from "./tutor-orb";
@@ -11,6 +12,8 @@ export default function LessonScreen({
   onToggleMute,
   captions,
   onFinishTurn,
+  onTranslate,
+  translating,
   metricsLines,
   phase,
 }: {
@@ -21,8 +24,10 @@ export default function LessonScreen({
   muted: boolean;
   onToggleMute: () => void;
   // Cascade engine only
-  captions?: { role: "user" | "assistant"; text: string; sos?: boolean }[];
+  captions?: Caption[];
   onFinishTurn?: () => void;
+  onTranslate?: () => void;
+  translating?: boolean;
   metricsLines?: string[];
   phase?: "your-turn" | "hearing" | "thinking" | "speaking";
 }) {
@@ -56,9 +61,16 @@ export default function LessonScreen({
             {captions.slice(-4).map((c, i) => (
               <li
                 key={i}
-                className={c.role === "user" ? "text-right opacity-70" : ""}
+                className={
+                  c.role === "user"
+                    ? "text-right opacity-70"
+                    : c.role === "translation"
+                      ? "text-xs opacity-80"
+                      : ""
+                }
               >
                 {c.sos && "🆘 "}
+                {c.role === "translation" && "🇯🇵 "}
                 {c.text}
               </li>
             ))}
@@ -68,6 +80,15 @@ export default function LessonScreen({
 
       <div className="flex w-full flex-col items-center gap-3">
         <div className="flex justify-center gap-4">
+          {onTranslate && (
+            <button
+              onClick={onTranslate}
+              disabled={translating}
+              className="h-14 cursor-pointer rounded-full bg-foreground/10 px-5 text-sm disabled:cursor-wait disabled:opacity-50"
+            >
+              日本語訳
+            </button>
+          )}
           {onFinishTurn && (
             <button
               onClick={onFinishTurn}

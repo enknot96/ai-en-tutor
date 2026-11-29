@@ -38,10 +38,12 @@ export default function Home() {
     phase,
     captions,
     metricsLines,
+    translating,
     start: startCascade,
     stop: stopCascade,
     toggleMute: toggleCascadeMute,
     finishTurn,
+    translateLast,
   } = useCascadeSession();
 
   // Spike: which engine runs the next lesson (chosen on the prepare screen)
@@ -167,6 +169,8 @@ export default function Home() {
           onToggleMute={toggleMute}
           captions={isCascade ? captions : undefined}
           onFinishTurn={isCascade ? finishTurn : undefined}
+          onTranslate={isCascade ? translateLast : undefined}
+          translating={isCascade ? translating : undefined}
           metricsLines={isCascade ? metricsLines : undefined}
           phase={isCascade ? phase : undefined}
         />

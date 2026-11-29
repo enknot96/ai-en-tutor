@@ -5,7 +5,8 @@ import { encodeWav } from "@/lib/voice/wav";
 import type { MicVAD } from "@ricky0123/vad-web";
 import { useRef, useState } from "react";
 
-export type Caption = { role: "user" | "assistant"; text: string; sos?: boolean };
+// "translation" is the Japanese text under the tutor's lines (shown on screen only, never spoken)
+export type Caption = { role: "user" | "assistant" | "translation"; text: string; sos?: boolean };
 
 // What the learner should know: talk now, the tutor hears me, the tutor is working, the tutor speaks
 export type Phase = "your-turn" | "hearing" | "thinking" | "speaking";
@@ -21,6 +22,9 @@ type Turn = {
   replyStarted: boolean;
   serverDone: boolean;
   committed: boolean;
+  // The server numbers and the first sound arrive in either order, so each waits for the other
+  firstSound: { afterSilence: number | null; sinceRequest: number } | null;
+  doneMetrics: Record<string, unknown> | null;
 };
 
 // Pre-recorded short reactions (made by scripts/make-acks.ts)
@@ -67,10 +71,6 @@ export function useCascadeSession() {
   const activeRef = useRef<Turn | null>(null);
   const ackRef = useRef<ArrayBuffer[]>([]);
   const silenceAtRef = useRef<number | null>(null);
-  // Filled when the first sound starts, read when the "done" event brings the server numbers
-  const pendingPerceived = useRef<{ afterSilence: number | null; sinceRequest: number } | null>(
-    null,
-  );
   const turnCountRef = useRef(0);
   const totalRef = useRef({ usd: 0, chars: 0, credits: 0, tokensIn: 0, tokensOut: 0, sttSec: 0 });
 
@@ -82,6 +82,7 @@ export function useCascadeSession() {
   const [muted, setMuted] = useState(false);
   const [phase, setPhase] = useState<Phase>("thinking");
   const [captions, setCaptions] = useState<Caption[]>([]);
+  const [translating, setTranslating] = useState(false);
   const [metricsLines, setMetricsLines] = useState<string[]>([]);
 
   function note(type: string) {
@@ -161,7 +162,8 @@ export function useCascadeSession() {
           const afterSilence = silenceAtRef.current === null ? null : now - silenceAtRef.current;
           const sinceRequest = now - tRequest;
           note(`first sound ${sec(afterSilence ?? sinceRequest)}s`);
-          pendingPerceived.current = { afterSilence, sinceRequest };
+          turn.firstSound = { afterSilence, sinceRequest };
+          flushMetrics(turn);
         }
       });
     } else if (type === "empty") {
@@ -177,7 +179,10 @@ export function useCascadeSession() {
     } else if (type === "done") {
       turn.fullReply = ev.reply as string;
       turn.serverDone = true;
-      recordMetrics(ev.metrics as Record<string, unknown>);
+      const metrics = ev.metrics as Record<string, unknown>;
+      turn.doneMetrics = metrics;
+      // With no sound at all (no characters sent to TTS), there is no first sound to wait for
+      if (turn.firstSound || metrics.tts_chars === 0) flushMetrics(turn);
       if (!queueRef.current?.active) {
         commit(false);
         activeRef.current = null;
@@ -186,7 +191,18 @@ export function useCascadeSession() {
     }
   }
 
-  function recordMetrics(m: Record<string, unknown>) {
+  // Writes the numbers of a turn once both the server numbers and the first sound are known
+  function flushMetrics(turn: Turn) {
+    const m = turn.doneMetrics;
+    if (!m) return;
+    turn.doneMetrics = null;
+    recordMetrics(m, turn.firstSound);
+  }
+
+  function recordMetrics(
+    m: Record<string, unknown>,
+    p: { afterSilence: number | null; sinceRequest: number } | null,
+  ) {
     const cost = m.cost_usd as { total: number };
     const total = totalRef.current;
     total.usd += cost.total;
@@ -197,8 +213,6 @@ export function useCascadeSession() {
     total.sttSec += m.stt_sec as number;
     turnCountRef.current += 1;
 
-    const p = pendingPerceived.current;
-    pendingPerceived.current = null;
     const perceived =
       p === null
         ? "-"
@@ -233,9 +247,10 @@ export function useCascadeSession() {
       replyStarted: false,
       serverDone: false,
       committed: false,
+      firstSound: null,
+      doneMetrics: null,
     };
     activeRef.current = turn;
-    pendingPerceived.current = null;
 
     const meta = {
       lessonId: lesson.id,
@@ -370,6 +385,34 @@ export function useCascadeSession() {
     }
   }
 
+  // The "Japanese" button: translate what the tutor said last. Text only, so no TTS cost
+  async function translateLast() {
+    const lines: string[] = [];
+    for (let i = captions.length - 1; i >= 0 && captions[i].role === "assistant"; i--) {
+      lines.unshift(captions[i].text);
+    }
+    if (lines.length === 0 || translating) return;
+
+    setTranslating(true);
+    try {
+      const res = await fetch("/api/lesson/translate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: lines.join(" ") }),
+      });
+      if (!res.ok) {
+        setErrorText(`translate failed: ${res.status}`);
+        return;
+      }
+      const data = await res.json();
+      addCaption({ role: "translation", text: data.ja });
+    } catch (e) {
+      setErrorText(e instanceof Error ? `${e.name}: ${e.message}` : String(e));
+    } finally {
+      setTranslating(false);
+    }
+  }
+
   async function toggleMute() {
     const vad = vadRef.current;
     if (!vad) return;
@@ -417,9 +460,11 @@ export function useCascadeSession() {
     phase,
     captions,
     metricsLines,
+    translating,
     start,
     stop,
     toggleMute,
     finishTurn,
+    translateLast,
   };
 }
