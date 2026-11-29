@@ -7,8 +7,15 @@ import { cookies } from "next/headers";
 
 const MAX_SDP_LENGTH = 50_000;
 
-// GPT-Live voice.
+// GPT-Live voice
 const LIVE_VOICE = "marin";
+
+// true: GPT-Live hands questions it cannot answer to a backend model with web search
+// false: no backend. A session without a backend must not delegate, or the tutor waits forever
+const ENABLE_SEARCH = true;
+
+const BACKEND_PROMPT =
+  "You are the research backend for an English conversation tutor. Search the web when needed. Reply in plain English in at most three short sentences that can be spoken aloud, with no lists, links or markdown.";
 
 // GPT-Live has no response.create, so the tutor is told to speak first here
 const GREETING_PROMPT =
@@ -41,7 +48,7 @@ export async function POST(request: Request) {
   let instructions: string;
   try {
     const article = await new GuardianSource().getArticle(articleId);
-    instructions = buildTutorInstructions(article, questions);
+    instructions = buildTutorInstructions(article, questions, ENABLE_SEARCH);
   } catch (e) {
     console.error("article fetch failed:", e instanceof Error ? e.message : "unknown");
     return Response.json({ error: "Failed to load article" }, { status: 502 });
@@ -59,6 +66,18 @@ export async function POST(request: Request) {
         model: MODELS.live,
         instructions,
         audio: { output: { voice: LIVE_VOICE } },
+        // undefined is dropped by JSON.stringify, which leaves the session without a backend
+        delegation: ENABLE_SEARCH
+          ? {
+              type: "responses",
+              responses: {
+                model: MODELS.liveBackend,
+                instructions: BACKEND_PROMPT,
+                tools: [{ type: "web_search" }],
+                tool_choice: "auto",
+              },
+            }
+          : undefined,
         input: [
           {
             type: "message",
