@@ -1,7 +1,14 @@
 import { type Caption } from "@/hooks/use-cascade-session";
+import { WARN_REMAINING_SEC } from "@/lib/config";
 import { type TutorState } from "@/lib/lesson/tutor-state";
 import { ReactNode } from "react";
 import TutorOrb from "./tutor-orb";
+
+// 125 -> "2:05"
+function formatTime(totalSec: number): string {
+  const sec = Math.max(0, Math.floor(totalSec));
+  return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`;
+}
 
 export default function LessonScreen({
   tutorState,
@@ -16,6 +23,7 @@ export default function LessonScreen({
   translating,
   metricsLines,
   phase,
+  remainingSec,
 }: {
   tutorState: TutorState;
   status: string;
@@ -30,13 +38,27 @@ export default function LessonScreen({
   translating?: boolean;
   metricsLines?: string[];
   phase?: "your-turn" | "hearing" | "thinking" | "speaking";
+  // Today's time left. The Live engine does not count time, so it is empty there
+  remainingSec?: number | null;
 }) {
   const poor = status === "disconnected" || status === "failed";
+  const showTime = typeof remainingSec === "number";
+  const warn = showTime && remainingSec <= WARN_REMAINING_SEC;
 
   return (
     <div className="flex min-h-[85dvh] flex-col items-center justify-between px-4 py-6">
-      {/* Empty top block: keeps the orb in the middle */}
-      <div />
+      {/* Top block: keeps the orb in the middle. Shows the time left today */}
+      <div className="flex flex-col items-center gap-1 text-sm">
+        {showTime && (
+          <p
+            aria-label="Time left today"
+            className={warn ? "font-medium text-red-600" : "opacity-70"}
+          >
+            {formatTime(remainingSec)} left today
+          </p>
+        )}
+        {warn && <p className="text-xs text-red-600">Today&apos;s time is almost used up</p>}
+      </div>
 
       <div className="flex flex-col items-center gap-4">
         <TutorOrb

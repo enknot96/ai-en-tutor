@@ -40,6 +40,7 @@ export default function HomeClient() {
     captions,
     metricsLines,
     translating,
+    remainingSec,
     start: startCascade,
     stop: stopCascade,
     toggleMute: toggleCascadeMute,
@@ -111,8 +112,9 @@ export default function HomeClient() {
     if (!selected || questions.length === 0) return;
     setView("lesson");
     const lesson = { articleId: selected.id, questions };
+    // The hook calls this when it ends the lesson itself (time is up, or the lesson is gone)
     const ok = isCascade
-      ? await startCascade(lesson, { ttsKey, useAck })
+      ? await startCascade(lesson, { ttsKey, useAck }, () => setView("prepare"))
       : await startLive(lesson);
     if (!ok) {
       stopAll();
@@ -174,6 +176,7 @@ export default function HomeClient() {
           translating={isCascade ? translating : undefined}
           metricsLines={isCascade ? metricsLines : undefined}
           phase={isCascade ? phase : undefined}
+          remainingSec={isCascade ? remainingSec : undefined}
         />
       )}
       <audio
