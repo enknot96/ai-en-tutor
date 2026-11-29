@@ -10,16 +10,20 @@ import { useLiveSession } from "@/hooks/use-live-session";
 import { type Article } from "@/lib/articles/types";
 import { authClient } from "@/lib/auth-client";
 import { DEFAULT_ENGINE, DEFAULT_TTS, type EngineKind, type TtsKey } from "@/lib/config";
+import type { Usage } from "@/lib/lesson/usage";
 import { useState } from "react";
 
 export default function HomeClient({
   isOwner,
   liveAllowed,
+  initialUsage,
 }: {
   // Only the owner sees the spike settings. Everyone else gets Cascade and the default TTS model
   isOwner: boolean;
   // GPT-Live can be chosen only with engine_override = 'live'
   liveAllowed: boolean;
+  // Today's time when the page was loaded. It is read again after each lesson
+  initialUsage: Usage;
 }) {
   // The hook results are taken apart right here, because the lint rule for refs
   // does not allow reading fields of an object that holds a ref during render
@@ -77,6 +81,23 @@ export default function HomeClient({
   const [preparing, setPreparing] = useState(false);
   const [prepareError, setPrepareError] = useState("");
   const [view, setView] = useState<"prepare" | "lesson">("prepare");
+  const [usage, setUsage] = useState<Usage>(initialUsage);
+
+  // Today's time after a lesson. On a failure the old number stays, and the server checks anyway
+  async function refreshUsage() {
+    try {
+      const res = await fetch("/api/usage/today");
+      if (res.ok) setUsage(await res.json());
+    } catch {
+      // keep the old number
+    }
+  }
+
+  // Back to the prepare screen with a fresh time
+  function leaveLesson() {
+    setView("prepare");
+    void refreshUsage();
+  }
 
   function stopAll() {
     stopLive();
@@ -116,7 +137,9 @@ export default function HomeClient({
     }
   }
 
-  const canStart = selected !== null && questions.length > 0 && !preparing;
+  // Live does not count time (owner only), so only Cascade is stopped by the limit
+  const timeUsedUp = isCascade && usage.remainingSec <= 0;
+  const canStart = selected !== null && questions.length > 0 && !preparing && !timeUsedUp;
   async function startLesson() {
     if (!selected || questions.length === 0) return;
     setView("lesson");
@@ -127,18 +150,18 @@ export default function HomeClient({
           lesson,
           // The server decides the TTS model of a learner who is not the owner
           isOwner ? { ttsKey, useAck } : { ttsKey: DEFAULT_TTS, useAck: false },
-          () => setView("prepare"),
+          leaveLesson,
         )
       : await startLive(lesson);
     if (!ok) {
       stopAll();
-      setView("prepare");
+      leaveLesson();
     }
   }
 
   function endLesson() {
     stopAll();
-    setView("prepare");
+    leaveLesson();
   }
 
   const diagnostics = (
@@ -166,6 +189,17 @@ export default function HomeClient({
               onUseAck={setUseAck}
               liveAllowed={liveAllowed}
             />
+          )}
+          {isCascade && (
+            <p
+              className={
+                timeUsedUp ? "my-2 text-sm font-medium text-red-600" : "my-2 text-sm opacity-70"
+              }
+            >
+              {timeUsedUp
+                ? "Today's time is used up. Please come back tomorrow."
+                : `Today: ${Math.ceil(usage.remainingSec / 60)} min left`}
+            </p>
           )}
           <PrepareScreen
             selected={selected}
