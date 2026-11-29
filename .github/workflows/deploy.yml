@@ -32,6 +32,10 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint
+
+      # LayoutProps and next-env.d.ts are generated, and next-env.d.ts is gitignored,
+      # so generate them before tsc on a fresh checkout
+      - run: pnpm exec next typegen
       - run: pnpm exec tsc --noEmit
       - run: pnpm build
 
