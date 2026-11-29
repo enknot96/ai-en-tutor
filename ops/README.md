@@ -140,7 +140,7 @@ sudo install -m 640 -o root -g coach /dev/null /etc/ai-english-coach.env
 sudoedit /etc/ai-english-coach.env      # 項目は ops/ai-english-coach.env.example を見る
 ```
 
-必要な項目（名前だけ）：`OPENAI_API_KEY`、`ELEVENLABS_API_KEY`、`GUARDIAN_API_KEY`、`DATABASE_URL`、`BETTER_AUTH_SECRET`、`BETTER_AUTH_URL`、`GOOGLE_CLIENT_ID`、`GOOGLE_CLIENT_SECRET`。古いパスワードログインの `APP_PASSWORD` と `AUTH_SECRET` は、Google ログインが動いたあとに、不要になる（コードを消すときに、一緒に外す）。`ELEVENLABS_VOICE_ID` は、声を固定したいときだけ。
+必要な項目（名前だけ）：`OPENAI_API_KEY`、`ELEVENLABS_API_KEY`、`GUARDIAN_API_KEY`、`DATABASE_URL`、`BETTER_AUTH_SECRET`、`BETTER_AUTH_URL`、`GOOGLE_CLIENT_ID`、`GOOGLE_CLIENT_SECRET`。`ELEVENLABS_VOICE_ID` は、声を固定したいときだけ。
 
 systemd のユニット。
 
