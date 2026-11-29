@@ -1,9 +1,8 @@
 import { MODELS } from "@/lib/ai/models";
 import { GuardianSource } from "@/lib/articles/guardian";
-import { SESSION_COOKIE, verifySessionToken } from "@/lib/auth/session";
+import { getUser } from "@/lib/auth/get-user";
 import { buildTutorInstructions } from "@/lib/lesson/instructions";
 import { QUESTION_COUNT } from "@/lib/lesson/questions";
-import { cookies } from "next/headers";
 
 const MAX_SDP_LENGTH = 50_000;
 
@@ -22,9 +21,7 @@ const GREETING_PROMPT =
   "Start the lesson now with the warm-up: one short greeting and one light small-talk question.";
 
 export async function POST(request: Request) {
-  const cookieStore = await cookies();
-  const token = cookieStore.get(SESSION_COOKIE)?.value; // undefined if not logged in, so use "?."
-  if (!(await verifySessionToken(token))) {
+  if (!(await getUser())) {
     return Response.json({ error: "Unauthorized" }, { status: 401 });
   }
 

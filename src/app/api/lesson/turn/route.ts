@@ -1,5 +1,6 @@
 import { MODELS } from "@/lib/ai/models";
 import { GuardianSource } from "@/lib/articles/guardian";
+import { getUser } from "@/lib/auth/get-user";
 import {
   CREDIT_USD,
   isTtsKey,
@@ -80,6 +81,10 @@ function parseMeta(raw: unknown): Meta | null {
 
 export async function POST(request: Request) {
   const t0 = performance.now();
+
+  if (!(await getUser())) {
+    return Response.json({ error: "Unauthorized" }, { status: 401 });
+  }
 
   if (!process.env.OPENAI_API_KEY || !process.env.ELEVENLABS_API_KEY) {
     console.error("OPENAI_API_KEY or ELEVENLABS_API_KEY is not set");

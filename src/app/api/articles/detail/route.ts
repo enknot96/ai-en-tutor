@@ -1,6 +1,11 @@
 import { GuardianSource } from "@/lib/articles/guardian";
+import { getUser } from "@/lib/auth/get-user";
 
 export async function GET(request: Request) {
+  if (!(await getUser())) {
+    return Response.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
   const id = new URL(request.url).searchParams.get("id");
   if (!id) {
     return Response.json({ error: "id is required" }, { status: 400 });
