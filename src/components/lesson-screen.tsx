@@ -12,6 +12,7 @@ export default function LessonScreen({
   captions,
   onFinishTurn,
   metricsLines,
+  phase,
 }: {
   tutorState: TutorState;
   status: string;
@@ -23,6 +24,7 @@ export default function LessonScreen({
   captions?: { role: "user" | "assistant"; text: string; sos?: boolean }[];
   onFinishTurn?: () => void;
   metricsLines?: string[];
+  phase?: "your-turn" | "hearing" | "thinking" | "speaking";
 }) {
   const poor = status === "disconnected" || status === "failed";
 
@@ -37,6 +39,18 @@ export default function LessonScreen({
           poor={poor}
         />
         {poor && <p className="text-sm opacity-70">Poor connection</p>}
+        {phase && (
+          <p className="text-sm font-medium">
+            {
+              {
+                "your-turn": "🎤 Your turn: just speak, then pause",
+                hearing: "👂 Listening to you...",
+                thinking: "💭 Thinking...",
+                speaking: "🔊 Tutor is speaking (talk to interrupt)",
+              }[phase]
+            }
+          </p>
+        )}
         {captions && (
           <ul className="flex w-full max-w-md flex-col gap-1 text-sm">
             {captions.slice(-4).map((c, i) => (

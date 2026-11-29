@@ -35,6 +35,7 @@ export default function Home() {
     track: cascadeTrack,
     tutorState: cascadeTutorState,
     muted: cascadeMuted,
+    phase,
     captions,
     metricsLines,
     start: startCascade,
@@ -167,6 +168,7 @@ export default function Home() {
           captions={isCascade ? captions : undefined}
           onFinishTurn={isCascade ? finishTurn : undefined}
           metricsLines={isCascade ? metricsLines : undefined}
+          phase={isCascade ? phase : undefined}
         />
       )}
       <audio

@@ -7,6 +7,9 @@ import { useRef, useState } from "react";
 
 export type Caption = { role: "user" | "assistant"; text: string; sos?: boolean };
 
+// What the learner should know: talk now, the tutor hears me, the tutor is working, the tutor speaks
+export type Phase = "your-turn" | "hearing" | "thinking" | "speaking";
+
 type HistoryItem = { role: "user" | "assistant"; text: string };
 type Options = { ttsKey: TtsKey; useAck: boolean };
 
@@ -77,6 +80,7 @@ export function useCascadeSession() {
   const [errorText, setErrorText] = useState("");
   const [tutorState, setTutorState] = useState<TutorState>("connecting");
   const [muted, setMuted] = useState(false);
+  const [phase, setPhase] = useState<Phase>("thinking");
   const [captions, setCaptions] = useState<Caption[]>([]);
   const [metricsLines, setMetricsLines] = useState<string[]>([]);
 
@@ -106,6 +110,8 @@ export function useCascadeSession() {
     queue.onIdle = () => {
       setTutorState("listening");
       const turn = activeRef.current;
+      // While the server is still working on a turn, the tutor is "thinking", not waiting for the learner
+      if (!turn || turn.serverDone) setPhase("your-turn");
       if (turn?.serverDone) {
         commit(false);
         activeRef.current = null;
@@ -148,6 +154,7 @@ export function useCascadeSession() {
         turn.replyStarted = true;
         turn.spoken.push(text);
         setTutorState("speaking");
+        setPhase("speaking");
         addCaption({ role: "assistant", text });
         if (first) {
           const now = performance.now();
@@ -161,10 +168,12 @@ export function useCascadeSession() {
       segmentsRef.current = [];
       activeRef.current = null;
       setTutorState("listening");
+      setPhase("your-turn");
     } else if (type === "error") {
       setErrorText(String(ev.message));
       activeRef.current = null;
       setTutorState("listening");
+      setPhase("your-turn");
     } else if (type === "done") {
       turn.fullReply = ev.reply as string;
       turn.serverDone = true;
@@ -172,6 +181,7 @@ export function useCascadeSession() {
       if (!queueRef.current?.active) {
         commit(false);
         activeRef.current = null;
+        setPhase("your-turn");
       }
     }
   }
@@ -292,6 +302,7 @@ export function useCascadeSession() {
 
   function onSpeechEnd(audio: Float32Array) {
     silenceAtRef.current = performance.now();
+    setPhase("thinking");
     segmentsRef.current.push(audio);
     if (lessonRef.current?.options.useAck) playAck();
     note("speech end");
@@ -312,6 +323,7 @@ export function useCascadeSession() {
     setMuted(false);
     setTutorState("connecting");
     setStatus("connecting");
+    setPhase("thinking");
     historyRef.current = [];
     segmentsRef.current = [];
     activeRef.current = null;
@@ -337,6 +349,9 @@ export function useCascadeSession() {
         minSpeechMs: MIN_SPEECH_MS,
         // The "I'm done" button pauses the VAD, which sends the speech so far
         submitUserSpeechOnPause: true,
+        // Also fires while the tutor speaks, which shows when the mic hears the speaker (echo)
+        onSpeechStart: () => setPhase("hearing"),
+        onVADMisfire: () => setPhase("your-turn"),
         onSpeechRealStart,
         onSpeechEnd,
       });
@@ -398,6 +413,7 @@ export function useCascadeSession() {
     track: "n/a",
     tutorState,
     muted,
+    phase,
     captions,
     metricsLines,
     start,
