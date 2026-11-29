@@ -9,10 +9,18 @@ import { useCascadeSession } from "@/hooks/use-cascade-session";
 import { useLiveSession } from "@/hooks/use-live-session";
 import { type Article } from "@/lib/articles/types";
 import { authClient } from "@/lib/auth-client";
-import { DEFAULT_ENGINE, type EngineKind, type TtsKey } from "@/lib/config";
+import { DEFAULT_ENGINE, DEFAULT_TTS, type EngineKind, type TtsKey } from "@/lib/config";
 import { useState } from "react";
 
-export default function HomeClient() {
+export default function HomeClient({
+  isOwner,
+  liveAllowed,
+}: {
+  // Only the owner sees the spike settings. Everyone else gets Cascade and the default TTS model
+  isOwner: boolean;
+  // GPT-Live can be chosen only with engine_override = 'live'
+  liveAllowed: boolean;
+}) {
   // The hook results are taken apart right here, because the lint rule for refs
   // does not allow reading fields of an object that holds a ref during render
   const {
@@ -50,9 +58,10 @@ export default function HomeClient() {
 
   // Spike: which engine runs the next lesson (chosen on the prepare screen)
   const [engine, setEngine] = useState<EngineKind>(DEFAULT_ENGINE);
-  const [ttsKey, setTtsKey] = useState<TtsKey>("flash");
+  const [ttsKey, setTtsKey] = useState<TtsKey>(DEFAULT_TTS);
   const [useAck, setUseAck] = useState(false);
-  const isCascade = engine === "cascade";
+  // A learner who is not the owner cannot change the engine, whatever the state says
+  const isCascade = !isOwner || engine === "cascade";
 
   const status = isCascade ? cascadeStatus : liveStatus;
   const lastEvent = isCascade ? cascadeLastEvent : liveLastEvent;
@@ -114,7 +123,12 @@ export default function HomeClient() {
     const lesson = { articleId: selected.id, questions };
     // The hook calls this when it ends the lesson itself (time is up, or the lesson is gone)
     const ok = isCascade
-      ? await startCascade(lesson, { ttsKey, useAck }, () => setView("prepare"))
+      ? await startCascade(
+          lesson,
+          // The server decides the TTS model of a learner who is not the owner
+          isOwner ? { ttsKey, useAck } : { ttsKey: DEFAULT_TTS, useAck: false },
+          () => setView("prepare"),
+        )
       : await startLive(lesson);
     if (!ok) {
       stopAll();
@@ -142,14 +156,17 @@ export default function HomeClient() {
       <ThemeToggle />
       {view === "prepare" ? (
         <>
-          <SpikeSettings
-            engine={engine}
-            onEngine={setEngine}
-            ttsKey={ttsKey}
-            onTtsKey={setTtsKey}
-            useAck={useAck}
-            onUseAck={setUseAck}
-          />
+          {isOwner && (
+            <SpikeSettings
+              engine={engine}
+              onEngine={setEngine}
+              ttsKey={ttsKey}
+              onTtsKey={setTtsKey}
+              useAck={useAck}
+              onUseAck={setUseAck}
+              liveAllowed={liveAllowed}
+            />
+          )}
           <PrepareScreen
             selected={selected}
             questions={questions}

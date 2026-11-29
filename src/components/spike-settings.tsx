@@ -8,6 +8,7 @@ export default function SpikeSettings({
   onTtsKey,
   useAck,
   onUseAck,
+  liveAllowed,
 }: {
   engine: EngineKind;
   onEngine: (engine: EngineKind) => void;
@@ -15,6 +16,8 @@ export default function SpikeSettings({
   onTtsKey: (key: TtsKey) => void;
   useAck: boolean;
   onUseAck: (value: boolean) => void;
+  // GPT-Live is only for the owner who has the live override
+  liveAllowed: boolean;
 }) {
   return (
     <fieldset className="my-3 flex flex-wrap items-center gap-3 rounded border border-foreground/20 p-3 text-sm">
@@ -27,7 +30,7 @@ export default function SpikeSettings({
           className="rounded border border-foreground/30 bg-background px-1"
         >
           <option value="cascade">Cascade</option>
-          <option value="live">GPT-Live</option>
+          {liveAllowed && <option value="live">GPT-Live</option>}
         </select>
       </label>
       <label className="flex items-center gap-1">
