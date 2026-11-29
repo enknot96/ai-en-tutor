@@ -1,5 +1,6 @@
 "use client";
 
+import { authClient } from "@/lib/auth-client";
 import { FEEDBACK_LANGS, LEVELS, TAGS } from "@/lib/profile";
 import { useState } from "react";
 
@@ -52,6 +53,14 @@ export default function OnboardingForm() {
     // Full reload so the home page checks the profile again (same pattern as the logout in home-client.tsx)
     // eslint-disable-next-line @next/next/no-location-assign-relative-destination
     window.location.href = "/";
+  }
+
+  // For someone who signed in with the wrong Google account
+  async function signOut() {
+    await authClient.signOut();
+    // Full reload so the next page starts without the old session
+    // eslint-disable-next-line @next/next/no-location-assign-relative-destination
+    window.location.href = "/login";
   }
 
   return (
@@ -110,6 +119,12 @@ export default function OnboardingForm() {
         className="cursor-pointer rounded bg-foreground px-4 py-3 text-background disabled:cursor-not-allowed disabled:opacity-50"
       >
         Start
+      </button>
+      <button
+        onClick={signOut}
+        className="cursor-pointer self-center text-sm underline opacity-60"
+      >
+        Sign out
       </button>
     </main>
   );
