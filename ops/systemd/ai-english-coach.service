@@ -1,8 +1,8 @@
 # /etc/systemd/system/ai-english-coach.service
 [Unit]
 Description=AI English Coach (Next.js standalone)
-After=network.target
-# Add postgresql.service here when the database is introduced
+After=network.target postgresql.service
+Wants=postgresql.service
 
 [Service]
 Type=simple
