@@ -1,0 +1,266 @@
+import { MODELS } from "@/lib/ai/models";
+import { GuardianSource } from "@/lib/articles/guardian";
+import { isTtsKey, MAX_REPLY_TOKENS, PRICES, TTS_MODELS, type TtsKey } from "@/lib/config";
+import { buildCascadeInstructions } from "@/lib/lesson/instructions";
+import { QUESTION_COUNT } from "@/lib/lesson/questions";
+import { japaneseRatio, SOS_RATIO } from "@/lib/voice/language";
+import { createSentenceSplitter } from "@/lib/voice/sentence-splitter";
+import { synthesize } from "@/lib/voice/tts-elevenlabs";
+import { openai } from "@ai-sdk/openai";
+import { streamText, transcribe } from "ai";
+
+const MAX_AUDIO_BYTES = 5 * 1024 * 1024;
+const MAX_HISTORY = 60;
+const MAX_TEXT_LENGTH = 2000;
+const LESSON_TTL_MS = 2 * 60 * 60 * 1000;
+
+// The tutor speaks first. There is no learner audio in the first turn of a lesson
+const GREETING_PROMPT =
+  "Start the lesson now with the warm-up: one short greeting and one light small-talk question.";
+
+// Spike only: the instructions of each lesson are kept in memory (one server process)
+const lessons = new Map<string, { instructions: string; at: number }>();
+
+type HistoryItem = { role: "user" | "assistant"; text: string };
+type Meta = {
+  lessonId: string;
+  ttsKey: TtsKey;
+  history: HistoryItem[];
+  articleId?: string;
+  questions?: string[];
+};
+
+function parseMeta(raw: unknown): Meta | null {
+  if (typeof raw !== "string") return null;
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  const m = value as Record<string, unknown> | null;
+  if (!m || typeof m.lessonId !== "string" || m.lessonId.length === 0 || m.lessonId.length > 64) {
+    return null;
+  }
+  if (!isTtsKey(m.ttsModel)) return null;
+  const history = m.history;
+  if (!Array.isArray(history) || history.length > MAX_HISTORY) return null;
+  const validHistory = history.every(
+    (h) =>
+      (h?.role === "user" || h?.role === "assistant") &&
+      typeof h.text === "string" &&
+      h.text.length <= MAX_TEXT_LENGTH,
+  );
+  if (!validHistory) return null;
+
+  const meta: Meta = {
+    lessonId: m.lessonId,
+    ttsKey: m.ttsModel,
+    history: history as HistoryItem[],
+  };
+  if (m.articleId !== undefined || m.questions !== undefined) {
+    const questions = m.questions;
+    const validQuestions =
+      Array.isArray(questions) &&
+      questions.length === QUESTION_COUNT &&
+      questions.every((q) => typeof q === "string");
+    if (typeof m.articleId !== "string" || !validQuestions) return null;
+    meta.articleId = m.articleId;
+    meta.questions = questions as string[];
+  }
+  return meta;
+}
+
+export async function POST(request: Request) {
+  const t0 = performance.now();
+
+  if (!process.env.OPENAI_API_KEY || !process.env.ELEVENLABS_API_KEY) {
+    console.error("OPENAI_API_KEY or ELEVENLABS_API_KEY is not set");
+    return Response.json({ error: "API key is not set" }, { status: 500 });
+  }
+
+  const form = await request.formData().catch(() => null);
+  const meta = parseMeta(form?.get("meta"));
+  if (!form || !meta) {
+    return Response.json({ error: "Invalid request" }, { status: 400 });
+  }
+  const audio = form.get("audio");
+  const hasAudio = audio instanceof File && audio.size > 0;
+  if (hasAudio && audio.size > MAX_AUDIO_BYTES) {
+    return Response.json({ error: "Audio too large" }, { status: 413 });
+  }
+
+  // Forget old lessons
+  const now = Date.now();
+  for (const [id, lesson] of lessons) {
+    if (now - lesson.at > LESSON_TTL_MS) lessons.delete(id);
+  }
+
+  // The first turn of a lesson carries the article id and questions
+  if (meta.articleId && meta.questions) {
+    try {
+      const article = await new GuardianSource().getArticle(meta.articleId);
+      lessons.set(meta.lessonId, {
+        instructions: buildCascadeInstructions(article, meta.questions),
+        at: now,
+      });
+    } catch (e) {
+      console.error("article fetch failed:", e instanceof Error ? e.message : "unknown");
+      return Response.json({ error: "Failed to load article" }, { status: 502 });
+    }
+  }
+  const lesson = lessons.get(meta.lessonId);
+  if (!lesson) {
+    return Response.json({ error: "Lesson expired" }, { status: 410 });
+  }
+
+  const modelId = TTS_MODELS[meta.ttsKey].id;
+  const encoder = new TextEncoder();
+
+  const stream = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      // The client may have gone away (barge-in), so a failed enqueue is not an error
+      const send = (event: object) => {
+        try {
+          controller.enqueue(encoder.encode(JSON.stringify(event) + "\n"));
+        } catch {
+          // stream already closed
+        }
+      };
+
+      try {
+        // 1. Speech to text
+        let userText: string | null = null;
+        let sttMs = 0;
+        let sttSec = 0;
+        let isSos = false;
+        if (hasAudio) {
+          const bytes = new Uint8Array(await audio.arrayBuffer());
+          // 16 kHz, 16-bit, mono WAV: 32,000 bytes per second after a 44-byte header
+          sttSec = Math.max(0, (bytes.length - 44) / 32000);
+          const tStt = performance.now();
+          const result = await transcribe({
+            model: openai.transcription(MODELS.transcribe),
+            audio: bytes,
+            providerOptions: { openai: { languages: ["en", "ja"] } },
+            abortSignal: request.signal,
+          });
+          sttMs = performance.now() - tStt;
+          userText = result.text.trim();
+          if (userText.length === 0) {
+            send({ type: "empty", stt_ms: Math.round(sttMs) });
+            return;
+          }
+          isSos = japaneseRatio(userText) >= SOS_RATIO;
+          send({ type: "transcript", text: userText, is_sos: isSos, stt_ms: Math.round(sttMs) });
+        }
+
+        // 2. The tutor's reply, cut into sentences as it streams. Each sentence goes to TTS at once
+        const userContent =
+          userText === null ? GREETING_PROMPT : isSos ? `[JA] ${userText}` : userText;
+        const tLlm = performance.now();
+        const result = streamText({
+          model: openai(MODELS.chat),
+          system: lesson.instructions,
+          messages: [
+            ...meta.history.map((h) => ({ role: h.role, content: h.text })),
+            { role: "user" as const, content: userContent },
+          ],
+          maxOutputTokens: MAX_REPLY_TOKENS,
+          abortSignal: request.signal,
+        });
+
+        const splitter = createSentenceSplitter();
+        let seq = 0;
+        let ttsChars = 0;
+        let ttsFirstMs: number | null = null;
+        let firstAudioMs: number | null = null;
+        let chain: Promise<void> = Promise.resolve();
+
+        // TTS runs one sentence at a time so the audio events stay in order
+        const speak = (sentence: string) => {
+          const n = seq++;
+          const queuedAt = performance.now();
+          chain = chain.then(async () => {
+            const tTts = performance.now();
+            const mp3 = await synthesize(sentence, modelId, request.signal);
+            ttsChars += sentence.length;
+            if (n === 0) {
+              ttsFirstMs = performance.now() - queuedAt;
+              firstAudioMs = performance.now() - t0;
+            }
+            send({
+              type: "audio",
+              seq: n,
+              text: sentence,
+              data: Buffer.from(mp3).toString("base64"),
+              tts_ms: Math.round(performance.now() - tTts),
+            });
+          });
+          // Mark as handled now. The failure is thrown again at "await chain" below
+          chain.catch(() => {});
+        };
+
+        let reply = "";
+        let llmFirstMs: number | null = null;
+        for await (const delta of result.textStream) {
+          if (llmFirstMs === null) llmFirstMs = performance.now() - tLlm;
+          reply += delta;
+          for (const sentence of splitter.push(delta)) speak(sentence);
+        }
+        const rest = splitter.flush();
+        if (rest) speak(rest);
+        const llmMs = performance.now() - tLlm;
+        await chain;
+
+        // 3. Numbers for the comparison table
+        const usage = await result.totalUsage;
+        const inputTokens = usage.inputTokens ?? 0;
+        const outputTokens = usage.outputTokens ?? 0;
+        const cost = {
+          stt: (sttSec / 60) * PRICES.sttPerMin,
+          llm:
+            (inputTokens / 1_000_000) * PRICES.llmInPerM +
+            (outputTokens / 1_000_000) * PRICES.llmOutPerM,
+          tts: (ttsChars / 1000) * PRICES.ttsPer1kChars,
+        };
+        const metrics = {
+          stt_ms: Math.round(sttMs),
+          stt_sec: Number(sttSec.toFixed(1)),
+          llm_first_token_ms: llmFirstMs === null ? null : Math.round(llmFirstMs),
+          llm_total_ms: Math.round(llmMs),
+          tts_first_ms: ttsFirstMs === null ? null : Math.round(ttsFirstMs),
+          first_audio_ms: firstAudioMs === null ? null : Math.round(firstAudioMs),
+          server_total_ms: Math.round(performance.now() - t0),
+          tts_chars: ttsChars,
+          input_tokens: inputTokens,
+          output_tokens: outputTokens,
+          cost_usd: { ...cost, total: cost.stt + cost.llm + cost.tts },
+        };
+        console.log(JSON.stringify({ kind: "turn", tts: meta.ttsKey, ...metrics }));
+        send({ type: "done", reply: reply.trim(), metrics });
+      } catch (e) {
+        if (!request.signal.aborted) {
+          const message = e instanceof Error ? e.message : "unknown";
+          console.error("turn failed:", message);
+          send({ type: "error", message });
+        }
+      } finally {
+        try {
+          controller.close();
+        } catch {
+          // already closed
+        }
+      }
+    },
+  });
+
+  return new Response(stream, {
+    headers: {
+      "Content-Type": "application/x-ndjson; charset=utf-8",
+      "Cache-Control": "no-store",
+      // Tells Nginx not to hold the stream back
+      "X-Accel-Buffering": "no",
+    },
+  });
+}
