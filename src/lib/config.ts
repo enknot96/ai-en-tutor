@@ -9,6 +9,15 @@ export const SILENCE_MS = 1200;
 // Speech shorter than this is ignored (coughs, clicks)
 export const MIN_SPEECH_MS = 400;
 
+// How long one learner may talk per day (their own time zone). A profile can override it (daily_limit_sec)
+export const DAILY_LIMIT_SEC = 15 * 60;
+// The browser tells the server it is still in the lesson this often
+export const HEARTBEAT_SEC = 30;
+// The lesson screen warns when this little time is left
+export const WARN_REMAINING_SEC = 120;
+// The TTS model every learner gets. Only the owner can pick another one
+export const DEFAULT_TTS: TtsKey = "flash";
+
 // Keeps the tutor's reply short (about three spoken sentences)
 export const MAX_REPLY_TOKENS = 200;
 
