@@ -1,41 +1,41 @@
 import { MODELS } from "@/lib/ai/models";
-import { GuardianSource } from "@/lib/articles/guardian";
 import { getUser } from "@/lib/auth/get-user";
 import {
   CREDIT_USD,
+  DEFAULT_TTS,
   isTtsKey,
   MAX_REPLY_TOKENS,
   PRICES,
   TTS_MODELS,
   type TtsKey,
 } from "@/lib/config";
-import { buildCascadeInstructions } from "@/lib/lesson/instructions";
-import { QUESTION_COUNT } from "@/lib/lesson/questions";
+import { getInstructions } from "@/lib/lesson/cascade-cache";
+import {
+  appendTranscript,
+  getActiveLesson,
+  getUsage,
+  recordUsage,
+  type UsageEventInput,
+} from "@/lib/lesson/usage";
 import { japaneseRatio, SOS_RATIO } from "@/lib/voice/language";
 import { createSentenceSplitter } from "@/lib/voice/sentence-splitter";
 import { synthesize } from "@/lib/voice/tts-elevenlabs";
+import type { TranscriptItem } from "@/db/schema";
 import { openai } from "@ai-sdk/openai";
 import { streamText, transcribe } from "ai";
 
 const MAX_AUDIO_BYTES = 5 * 1024 * 1024;
 const MAX_HISTORY = 60;
 const MAX_TEXT_LENGTH = 2000;
-const LESSON_TTL_MS = 2 * 60 * 60 * 1000;
 
 // The tutor speaks first. There is no learner audio in the first turn of a lesson
 const GREETING_PROMPT =
   "Start the lesson now with the warm-up: one short greeting and one light small-talk question.";
 
-// Spike only: the instructions of each lesson are kept in memory (one server process)
-const lessons = new Map<string, { instructions: string; at: number }>();
-
 type HistoryItem = { role: "user" | "assistant"; text: string };
 type Meta = {
   lessonId: string;
-  ttsKey: TtsKey;
   history: HistoryItem[];
-  articleId?: string;
-  questions?: string[];
 };
 
 function parseMeta(raw: unknown): Meta | null {
@@ -50,7 +50,6 @@ function parseMeta(raw: unknown): Meta | null {
   if (!m || typeof m.lessonId !== "string" || m.lessonId.length === 0 || m.lessonId.length > 64) {
     return null;
   }
-  if (!isTtsKey(m.ttsModel)) return null;
   const history = m.history;
   if (!Array.isArray(history) || history.length > MAX_HISTORY) return null;
   const validHistory = history.every(
@@ -61,28 +60,32 @@ function parseMeta(raw: unknown): Meta | null {
   );
   if (!validHistory) return null;
 
-  const meta: Meta = {
-    lessonId: m.lessonId,
-    ttsKey: m.ttsModel,
-    history: history as HistoryItem[],
-  };
-  if (m.articleId !== undefined || m.questions !== undefined) {
-    const questions = m.questions;
-    const validQuestions =
-      Array.isArray(questions) &&
-      questions.length === QUESTION_COUNT &&
-      questions.every((q) => typeof q === "string");
-    if (typeof m.articleId !== "string" || !validQuestions) return null;
-    meta.articleId = m.articleId;
-    meta.questions = questions as string[];
+  return { lessonId: m.lessonId, history: history as HistoryItem[] };
+}
+
+// Saving must never stop a reply, so a failure is only logged (the message, not the text)
+async function saveTranscript(lessonId: string, items: TranscriptItem[]) {
+  if (items.length === 0) return;
+  try {
+    await appendTranscript(lessonId, items);
+  } catch (e) {
+    console.error("transcript save failed:", e instanceof Error ? e.message : "unknown");
   }
-  return meta;
+}
+
+async function saveUsage(userId: string, lessonId: string, events: UsageEventInput[]) {
+  try {
+    await recordUsage(userId, lessonId, events);
+  } catch (e) {
+    console.error("usage save failed:", e instanceof Error ? e.message : "unknown");
+  }
 }
 
 export async function POST(request: Request) {
   const t0 = performance.now();
 
-  if (!(await getUser())) {
+  const user = await getUser();
+  if (!user) {
     return Response.json({ error: "Unauthorized" }, { status: 401 });
   }
 
@@ -102,31 +105,34 @@ export async function POST(request: Request) {
     return Response.json({ error: "Audio too large" }, { status: 413 });
   }
 
-  // Forget old lessons
-  const now = Date.now();
-  for (const [id, lesson] of lessons) {
-    if (now - lesson.at > LESSON_TTL_MS) lessons.delete(id);
+  // Only the learner's own active lesson. A lesson of someone else looks the same as no lesson
+  let lesson: Awaited<ReturnType<typeof getActiveLesson>>;
+  let usage: Awaited<ReturnType<typeof getUsage>>;
+  try {
+    lesson = await getActiveLesson(user.id, meta.lessonId);
+    if (!lesson) return Response.json({ error: "Not found" }, { status: 404 });
+    usage = await getUsage(user.id);
+  } catch (e) {
+    // When the time cannot be checked the turn is refused, so the cost cannot run away
+    console.error("usage check failed:", e instanceof Error ? e.message : "unknown");
+    return Response.json({ error: "Usage check failed" }, { status: 503 });
+  }
+  // The turn in progress is allowed to finish, so this checks only before the work starts
+  if (usage.remainingSec <= 0) {
+    return Response.json({ error: "limit", ...usage }, { status: 429 });
   }
 
-  // The first turn of a lesson carries the article id and questions
-  if (meta.articleId && meta.questions) {
-    try {
-      const article = await new GuardianSource().getArticle(meta.articleId);
-      lessons.set(meta.lessonId, {
-        instructions: buildCascadeInstructions(article, meta.questions),
-        at: now,
-      });
-    } catch (e) {
-      console.error("article fetch failed:", e instanceof Error ? e.message : "unknown");
-      return Response.json({ error: "Failed to load article" }, { status: 502 });
-    }
-  }
-  const lesson = lessons.get(meta.lessonId);
-  if (!lesson) {
+  // The instructions have the article text, so they live in memory and are lost on a restart
+  const instructions = getInstructions(lesson.id);
+  if (!instructions) {
     return Response.json({ error: "Lesson expired" }, { status: 410 });
   }
 
-  const modelId = TTS_MODELS[meta.ttsKey].id;
+  // The model comes from the database, never from the browser
+  const ttsKey: TtsKey = isTtsKey(lesson.ttsModel) ? lesson.ttsModel : DEFAULT_TTS;
+  const lessonId = lesson.id;
+
+  const modelId = TTS_MODELS[ttsKey].id;
   const encoder = new TextEncoder();
 
   const stream = new ReadableStream<Uint8Array>({
@@ -160,6 +166,10 @@ export async function POST(request: Request) {
           sttMs = performance.now() - tStt;
           userText = result.text.trim();
           if (userText.length === 0) {
+            // Nothing is saved to the transcript, but the transcription was paid for
+            await saveUsage(user.id, lessonId, [
+              { kind: "stt_sec", amount: sttSec, costUsd: (sttSec / 60) * PRICES.sttPerMin },
+            ]);
             send({ type: "empty", stt_ms: Math.round(sttMs) });
             return;
           }
@@ -173,7 +183,7 @@ export async function POST(request: Request) {
         const tLlm = performance.now();
         const result = streamText({
           model: openai(MODELS.chat),
-          system: lesson.instructions,
+          system: instructions,
           messages: [
             ...meta.history.map((h) => ({ role: h.role, content: h.text })),
             { role: "user" as const, content: userContent },
@@ -231,13 +241,14 @@ export async function POST(request: Request) {
         const outputTokens = usage.outputTokens ?? 0;
         // Input that OpenAI served from its prompt cache costs a tenth (inputTokens includes it)
         const cachedTokens = usage.inputTokenDetails?.cacheReadTokens ?? 0;
-        const ttsCredits = ttsChars * TTS_MODELS[meta.ttsKey].creditsPerChar;
+        const ttsCredits = ttsChars * TTS_MODELS[ttsKey].creditsPerChar;
+        const uncachedTokens = Math.max(0, inputTokens - cachedTokens);
+        const llmInCost = (uncachedTokens / 1_000_000) * PRICES.llmInPerM;
+        const llmCachedCost = (cachedTokens / 1_000_000) * PRICES.llmCachedInPerM;
+        const llmOutCost = (outputTokens / 1_000_000) * PRICES.llmOutPerM;
         const cost = {
           stt: (sttSec / 60) * PRICES.sttPerMin,
-          llm:
-            ((inputTokens - cachedTokens) / 1_000_000) * PRICES.llmInPerM +
-            (cachedTokens / 1_000_000) * PRICES.llmCachedInPerM +
-            (outputTokens / 1_000_000) * PRICES.llmOutPerM,
+          llm: llmInCost + llmCachedCost + llmOutCost,
           tts: ttsCredits * CREDIT_USD,
         };
         const metrics = {
@@ -255,7 +266,22 @@ export async function POST(request: Request) {
           output_tokens: outputTokens,
           cost_usd: { ...cost, total: cost.stt + cost.llm + cost.tts },
         };
-        console.log(JSON.stringify({ kind: "turn", tts: meta.ttsKey, ...metrics }));
+        console.log(JSON.stringify({ kind: "turn", tts: ttsKey, ...metrics }));
+
+        // 4. Save the conversation and what the turn cost. A failure here must not stop the reply
+        const at = new Date().toISOString();
+        const items: TranscriptItem[] = [];
+        if (userText !== null) items.push({ role: "user", text: userText, isSos, at });
+        if (reply.trim()) items.push({ role: "assistant", text: reply.trim(), at });
+        await saveTranscript(lessonId, items);
+        await saveUsage(user.id, lessonId, [
+          { kind: "stt_sec", amount: sttSec, costUsd: cost.stt },
+          { kind: "tts_chars", amount: ttsChars, costUsd: cost.tts },
+          { kind: "llm_in", amount: uncachedTokens, costUsd: llmInCost },
+          { kind: "llm_cached", amount: cachedTokens, costUsd: llmCachedCost },
+          { kind: "llm_out", amount: outputTokens, costUsd: llmOutCost },
+        ]);
+
         send({ type: "done", reply: reply.trim(), metrics });
       } catch (e) {
         if (!request.signal.aborted) {
