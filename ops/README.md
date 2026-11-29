@@ -7,8 +7,7 @@
 
 ```
 iPhone / PC ──HTTPS──> Nginx(80/443) ──> Next.js standalone (127.0.0.1:3000, systemd)
-                                          ├─ Realtime 版：ブラウザが OpenAI に直接つなぐ（一時キー）
-                                          └─ GPT-Live 版：接続の申込書（SDP）だけ自分のサーバーを経由し、
+                                          └─ GPT-Live：接続の申込書（SDP）だけ自分のサーバーを経由し、
                                              音声はブラウザと OpenAI が直接やりとりする想定（未確認）
 GitHub Actions: build ─> rsync ─> /opt/ai-english-coach/releases/<sha> ─> current(symlink) ─> restart ─> health check
 ```
@@ -182,7 +181,7 @@ sudo nginx -t && sudo systemctl reload nginx
 ```
 
 - リポジトリの `ai-english-coach.conf` は、**certbot を実行する前の形**。certbot が、サーバー上のファイルに、443 の設定と、80 → 443 の転送を追加するので、サーバー上のファイルは、リポジトリと、異なる。
-- レート制限（1 分に 6 回、IP ごと）は、`/api/realtime/session`、`/api/live/session`、`/api/lessons/prepare` の 3 つが、**同じ枠を共有**する。1 回のレッスンで、2 回使う想定。
+- レート制限（1 分に 6 回、IP ごと）は、`/api/live/session`、`/api/lessons/prepare` の 2 つが、**同じ枠を共有**する。1 回のレッスンで、2 回使う想定。
 - `/api/lessons/prepare` が 60 秒を超える場合は、`proxy_read_timeout` を延ばす（Nginx の既定は 60 秒。所要時間は、未計測）。
 
 ### 5. ドメインと HTTPS（I-6）

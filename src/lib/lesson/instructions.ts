@@ -49,7 +49,7 @@ const NO_SEARCH_RULES = `Answer everything yourself. Do not delegate to a backen
 export function buildTutorInstructions(
   article: Article,
   questions: string[],
-  canSearch = false,
+  canSearch: boolean,
 ): string {
   const numbered = questions.map((q, i) => `${i + 1}. ${q}`).join("\n");
   return `${TUTOR_PROMPT}
