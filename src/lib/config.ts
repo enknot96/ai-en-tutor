@@ -16,11 +16,12 @@ export const USD_TO_JPY = 150;
 
 // ElevenLabs models to compare. The id is what the API expects.
 // creditsPerChar through the API (pricing FAQ, read 2026-11-29): "Eleven v4, v3, and Multilingual v2 ... cost 1 credit,
-// while Turbo, Flash, and v3 Conversational models cost 0.5". For v4 Turbo the FAQ does not say, so 1 is assumed
+// while Turbo, Flash, and v3 Conversational models cost 0.5". For v4 Turbo the FAQ does not say, but the ElevenAPI
+// plan table of the account shows 20,000 characters for 10,000 free credits, which is 0.5 credit per character
 export const TTS_MODELS = {
   flash: { id: "eleven_flash_v2_5", label: "Flash v2.5", creditsPerChar: 0.5 },
   v3c: { id: "eleven_v3_conversational", label: "v3 Conversational", creditsPerChar: 0.5 },
-  v4t: { id: "eleven_v4_turbo", label: "v4 Turbo", creditsPerChar: 1 },
+  v4t: { id: "eleven_v4_turbo", label: "v4 Turbo", creditsPerChar: 0.5 },
 } as const;
 export type TtsKey = keyof typeof TTS_MODELS;
 
@@ -36,7 +37,7 @@ export const PRICES = {
 } as const;
 
 // ElevenLabs takes credits from the plan, not dollars per character (credits per character: see TTS_MODELS).
-// Price of one credit on the Creator plan of the account page ($22 for 121,000 credits, screenshot of 2026-11-29).
-// This is about 2.3 times the API list price: the ElevenAPI pricing page shows Creator as 550,000 characters
-// of Flash for $22 ($0.04 per 1,000 characters). The two pages do not agree, so check the real usage in the dashboard
-export const CREDIT_USD = 22 / 121_000;
+// Price of one credit on the ElevenAPI Creator plan: $22 for 550,000 Flash characters = 275,000 credits
+// (plan table in the account, screenshot of 2026-11-29). That is $0.04 per 1,000 characters of Flash, v3 Conversational
+// and v4 Turbo, the same on every plan. The 121,000 credits seen on the ElevenCreative tab are another product
+export const CREDIT_USD = 22 / 275_000;
