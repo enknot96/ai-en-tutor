@@ -330,6 +330,9 @@ export function useCascadeSession() {
       const vad = await MicVAD.new({
         audioContext: ctx,
         model: "v6",
+        // The model, worklet and WASM files are copied here by scripts/copy-vad-assets.mjs
+        baseAssetPath: "/vad/",
+        onnxWASMBasePath: "/vad/",
         redemptionMs: SILENCE_MS,
         minSpeechMs: MIN_SPEECH_MS,
         // The "I'm done" button pauses the VAD, which sends the speech so far

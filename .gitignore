@@ -36,6 +36,9 @@ yarn-error.log*
 # vercel
 .vercel
 
+# browser VAD files copied by scripts/copy-vad-assets.mjs
+/public/vad/
+
 # typescript
 *.tsbuildinfo
 next-env.d.ts
