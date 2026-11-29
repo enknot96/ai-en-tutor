@@ -3,25 +3,60 @@
 import Diagnostics from "@/components/diagnostics";
 import LessonScreen from "@/components/lesson-screen";
 import PrepareScreen from "@/components/prepare-screen";
+import SpikeSettings from "@/components/spike-settings";
 import ThemeToggle from "@/components/theme-toggle";
+import { useCascadeSession } from "@/hooks/use-cascade-session";
 import { useLiveSession } from "@/hooks/use-live-session";
 import { type Article } from "@/lib/articles/types";
+import { DEFAULT_ENGINE, type EngineKind, type TtsKey } from "@/lib/config";
 import { useState } from "react";
 
 export default function Home() {
+  // The hook results are taken apart right here, because the lint rule for refs
+  // does not allow reading fields of an object that holds a ref during render
   const {
     audioRef,
-    status,
-    lastEvent,
-    events,
-    errorText,
-    track,
-    tutorState,
-    muted,
-    start,
-    stop,
-    toggleMute,
+    status: liveStatus,
+    lastEvent: liveLastEvent,
+    events: liveEvents,
+    errorText: liveErrorText,
+    track: liveTrack,
+    tutorState: liveTutorState,
+    muted: liveMuted,
+    start: startLive,
+    stop: stopLive,
+    toggleMute: toggleLiveMute,
   } = useLiveSession();
+  const {
+    status: cascadeStatus,
+    lastEvent: cascadeLastEvent,
+    events: cascadeEvents,
+    errorText: cascadeErrorText,
+    track: cascadeTrack,
+    tutorState: cascadeTutorState,
+    muted: cascadeMuted,
+    captions,
+    metricsLines,
+    start: startCascade,
+    stop: stopCascade,
+    toggleMute: toggleCascadeMute,
+    finishTurn,
+  } = useCascadeSession();
+
+  // Spike: which engine runs the next lesson (chosen on the prepare screen)
+  const [engine, setEngine] = useState<EngineKind>(DEFAULT_ENGINE);
+  const [ttsKey, setTtsKey] = useState<TtsKey>("flash");
+  const [useAck, setUseAck] = useState(false);
+  const isCascade = engine === "cascade";
+
+  const status = isCascade ? cascadeStatus : liveStatus;
+  const lastEvent = isCascade ? cascadeLastEvent : liveLastEvent;
+  const events = isCascade ? cascadeEvents : liveEvents;
+  const errorText = isCascade ? cascadeErrorText : liveErrorText;
+  const track = isCascade ? cascadeTrack : liveTrack;
+  const tutorState = isCascade ? cascadeTutorState : liveTutorState;
+  const muted = isCascade ? cascadeMuted : liveMuted;
+  const toggleMute = isCascade ? toggleCascadeMute : toggleLiveMute;
 
   const [selected, setSelected] = useState<Article | null>(null);
   const [questions, setQuestions] = useState<string[]>([]);
@@ -29,8 +64,13 @@ export default function Home() {
   const [prepareError, setPrepareError] = useState("");
   const [view, setView] = useState<"prepare" | "lesson">("prepare");
 
+  function stopAll() {
+    stopLive();
+    stopCascade();
+  }
+
   async function logout() {
-    stop();
+    stopAll();
     await fetch("/api/auth/logout", { method: "POST" });
     // Full reload clears client state on logout (Next.js "Preserving UI state" guide)
     // eslint-disable-next-line @next/next/no-location-assign-relative-destination
@@ -66,15 +106,18 @@ export default function Home() {
   async function startLesson() {
     if (!selected || questions.length === 0) return;
     setView("lesson");
-    const ok = await start({ articleId: selected.id, questions });
+    const lesson = { articleId: selected.id, questions };
+    const ok = isCascade
+      ? await startCascade(lesson, { ttsKey, useAck })
+      : await startLive(lesson);
     if (!ok) {
-      stop();
+      stopAll();
       setView("prepare");
     }
   }
 
   function endLesson() {
-    stop();
+    stopAll();
     setView("prepare");
   }
 
@@ -92,17 +135,27 @@ export default function Home() {
     <main>
       <ThemeToggle />
       {view === "prepare" ? (
-        <PrepareScreen
-          selected={selected}
-          questions={questions}
-          preparing={preparing}
-          prepareError={prepareError}
-          canStart={canStart}
-          onSelect={selectArticle}
-          onStart={startLesson}
-          onLogout={logout}
-          diagnostics={diagnostics}
-        />
+        <>
+          <SpikeSettings
+            engine={engine}
+            onEngine={setEngine}
+            ttsKey={ttsKey}
+            onTtsKey={setTtsKey}
+            useAck={useAck}
+            onUseAck={setUseAck}
+          />
+          <PrepareScreen
+            selected={selected}
+            questions={questions}
+            preparing={preparing}
+            prepareError={prepareError}
+            canStart={canStart}
+            onSelect={selectArticle}
+            onStart={startLesson}
+            onLogout={logout}
+            diagnostics={diagnostics}
+          />
+        </>
       ) : (
         <LessonScreen
           tutorState={tutorState}
@@ -111,6 +164,9 @@ export default function Home() {
           diagnostics={diagnostics}
           muted={muted}
           onToggleMute={toggleMute}
+          captions={isCascade ? captions : undefined}
+          onFinishTurn={isCascade ? finishTurn : undefined}
+          metricsLines={isCascade ? metricsLines : undefined}
         />
       )}
       <audio

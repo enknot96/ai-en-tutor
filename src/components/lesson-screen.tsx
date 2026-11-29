@@ -9,6 +9,9 @@ export default function LessonScreen({
   diagnostics,
   muted,
   onToggleMute,
+  captions,
+  onFinishTurn,
+  metricsLines,
 }: {
   tutorState: TutorState;
   status: string;
@@ -16,6 +19,10 @@ export default function LessonScreen({
   diagnostics: ReactNode;
   muted: boolean;
   onToggleMute: () => void;
+  // Cascade engine only
+  captions?: { role: "user" | "assistant"; text: string; sos?: boolean }[];
+  onFinishTurn?: () => void;
+  metricsLines?: string[];
 }) {
   const poor = status === "disconnected" || status === "failed";
 
@@ -30,10 +37,31 @@ export default function LessonScreen({
           poor={poor}
         />
         {poor && <p className="text-sm opacity-70">Poor connection</p>}
+        {captions && (
+          <ul className="flex w-full max-w-md flex-col gap-1 text-sm">
+            {captions.slice(-4).map((c, i) => (
+              <li
+                key={i}
+                className={c.role === "user" ? "text-right opacity-70" : ""}
+              >
+                {c.sos && "🆘 "}
+                {c.text}
+              </li>
+            ))}
+          </ul>
+        )}
       </div>
 
       <div className="flex w-full flex-col items-center gap-3">
         <div className="flex justify-center gap-4">
+          {onFinishTurn && (
+            <button
+              onClick={onFinishTurn}
+              className="h-14 cursor-pointer rounded-full bg-foreground/10 px-5 text-sm"
+            >
+              I&apos;m done
+            </button>
+          )}
           <button
             onClick={onToggleMute}
             aria-label={muted ? "Unmute" : "Mute"}
@@ -76,6 +104,11 @@ export default function LessonScreen({
 
         {/* Debug: removed from this screen after the iPhone check (SPEC U6) */}
         <p className="text-xs opacity-60">{tutorState}</p>
+        {metricsLines && metricsLines.length > 0 && (
+          <pre className="max-w-full overflow-x-auto text-[10px] leading-tight opacity-70">
+            {metricsLines.join("\n")}
+          </pre>
+        )}
         {diagnostics}
       </div>
     </div>
