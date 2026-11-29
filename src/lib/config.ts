@@ -31,8 +31,10 @@ export function isTtsKey(value: unknown): value is TtsKey {
 
 export const PRICES = {
   sttPerMin: 0.0045, // gpt-transcribe
-  llmInPerM: 0.75, // gpt-5.4-mini input per 1M tokens (column order is an assumption)
-  llmOutPerM: 4.5, // gpt-5.4-mini output per 1M tokens
+  // gpt-5.4-mini, per 1M tokens. OpenAI pricing page header "Model | Input | Output | Cached input", read 2026-11-29
+  llmInPerM: 0.75,
+  llmOutPerM: 4.5,
+  llmCachedInPerM: 0.075,
   livePerMin: 0.05, // gpt-live-1.1 active
 } as const;
 

@@ -224,11 +224,14 @@ export async function POST(request: Request) {
         const usage = await result.totalUsage;
         const inputTokens = usage.inputTokens ?? 0;
         const outputTokens = usage.outputTokens ?? 0;
+        // Input that OpenAI served from its prompt cache costs a tenth (inputTokens includes it)
+        const cachedTokens = usage.inputTokenDetails?.cacheReadTokens ?? 0;
         const ttsCredits = ttsChars * TTS_MODELS[meta.ttsKey].creditsPerChar;
         const cost = {
           stt: (sttSec / 60) * PRICES.sttPerMin,
           llm:
-            (inputTokens / 1_000_000) * PRICES.llmInPerM +
+            ((inputTokens - cachedTokens) / 1_000_000) * PRICES.llmInPerM +
+            (cachedTokens / 1_000_000) * PRICES.llmCachedInPerM +
             (outputTokens / 1_000_000) * PRICES.llmOutPerM,
           tts: ttsCredits * CREDIT_USD,
         };
@@ -243,6 +246,7 @@ export async function POST(request: Request) {
           tts_chars: ttsChars,
           tts_credits: ttsCredits,
           input_tokens: inputTokens,
+          cached_tokens: cachedTokens,
           output_tokens: outputTokens,
           cost_usd: { ...cost, total: cost.stt + cost.llm + cost.tts },
         };

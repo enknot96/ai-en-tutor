@@ -72,7 +72,16 @@ export function useCascadeSession() {
   const ackRef = useRef<ArrayBuffer[]>([]);
   const silenceAtRef = useRef<number | null>(null);
   const turnCountRef = useRef(0);
-  const totalRef = useRef({ usd: 0, chars: 0, credits: 0, tokensIn: 0, tokensOut: 0, sttSec: 0 });
+  const totalRef = useRef({
+    usd: 0,
+    chars: 0,
+    credits: 0,
+    tokensIn: 0,
+    tokensCached: 0,
+    tokensOut: 0,
+    sttSec: 0,
+  });
+  const startedAtRef = useRef(0);
 
   const [status, setStatus] = useState("idle");
   const [lastEvent, setLastEvent] = useState("-");
@@ -209,6 +218,7 @@ export function useCascadeSession() {
     total.chars += m.tts_chars as number;
     total.credits += m.tts_credits as number;
     total.tokensIn += m.input_tokens as number;
+    total.tokensCached += m.cached_tokens as number;
     total.tokensOut += m.output_tokens as number;
     total.sttSec += m.stt_sec as number;
     turnCountRef.current += 1;
@@ -226,9 +236,13 @@ export function useCascadeSession() {
       `llm1st ${sec(m.llm_first_token_ms as number | null)} tts1st ${sec(
         m.tts_first_ms as number | null,
       )} server ${sec(m.server_total_ms as number)} | ¥${(cost.total * USD_TO_JPY).toFixed(2)}`;
+    // Cost per minute of the whole lesson, so a 15-minute lesson is simply 15 times this
+    const minutes = (performance.now() - startedAtRef.current) / 60000;
+    const yen = total.usd * USD_TO_JPY;
     const sum =
-      `total ¥${(total.usd * USD_TO_JPY).toFixed(1)} | tts ${total.chars} chars, ${total.credits.toFixed(0)} credits (assumed) | ` +
-      `llm ${total.tokensIn}/${total.tokensOut} tok | stt ${total.sttSec.toFixed(0)}s`;
+      `total ¥${yen.toFixed(1)} in ${minutes.toFixed(1)} min (¥${(yen / Math.max(minutes, 0.1)).toFixed(2)}/min) | ` +
+      `tts ${total.chars} chars, ${total.credits.toFixed(0)} credits (assumed) | ` +
+      `llm ${total.tokensIn}/${total.tokensOut} tok, cached ${total.tokensCached} | stt ${total.sttSec.toFixed(0)}s`;
     console.log("turn metrics:", line, "|", sum);
     setMetricsLines((prev) => [...prev.filter((l) => !l.startsWith("total ")), line, sum].slice(-8));
   }
@@ -346,7 +360,16 @@ export function useCascadeSession() {
     lessonSentRef.current = false;
     silenceAtRef.current = null;
     turnCountRef.current = 0;
-    totalRef.current = { usd: 0, chars: 0, credits: 0, tokensIn: 0, tokensOut: 0, sttSec: 0 };
+    totalRef.current = {
+      usd: 0,
+      chars: 0,
+      credits: 0,
+      tokensIn: 0,
+      tokensCached: 0,
+      tokensOut: 0,
+      sttSec: 0,
+    };
+    startedAtRef.current = performance.now();
     lessonRef.current = { id: crypto.randomUUID(), ...lesson, options };
 
     try {
