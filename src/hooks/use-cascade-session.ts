@@ -72,7 +72,7 @@ export function useCascadeSession() {
     null,
   );
   const turnCountRef = useRef(0);
-  const totalRef = useRef({ usd: 0, chars: 0, tokensIn: 0, tokensOut: 0, sttSec: 0 });
+  const totalRef = useRef({ usd: 0, chars: 0, credits: 0, tokensIn: 0, tokensOut: 0, sttSec: 0 });
 
   const [status, setStatus] = useState("idle");
   const [lastEvent, setLastEvent] = useState("-");
@@ -191,6 +191,7 @@ export function useCascadeSession() {
     const total = totalRef.current;
     total.usd += cost.total;
     total.chars += m.tts_chars as number;
+    total.credits += m.tts_credits as number;
     total.tokensIn += m.input_tokens as number;
     total.tokensOut += m.output_tokens as number;
     total.sttSec += m.stt_sec as number;
@@ -212,7 +213,7 @@ export function useCascadeSession() {
         m.tts_first_ms as number | null,
       )} server ${sec(m.server_total_ms as number)} | ¥${(cost.total * USD_TO_JPY).toFixed(2)}`;
     const sum =
-      `total ¥${(total.usd * USD_TO_JPY).toFixed(1)} | tts ${total.chars} chars | ` +
+      `total ¥${(total.usd * USD_TO_JPY).toFixed(1)} | tts ${total.chars} chars, ${total.credits.toFixed(0)} credits (assumed) | ` +
       `llm ${total.tokensIn}/${total.tokensOut} tok | stt ${total.sttSec.toFixed(0)}s`;
     console.log("turn metrics:", line, "|", sum);
     setMetricsLines((prev) => [...prev.filter((l) => !l.startsWith("total ")), line, sum].slice(-8));
@@ -330,7 +331,7 @@ export function useCascadeSession() {
     lessonSentRef.current = false;
     silenceAtRef.current = null;
     turnCountRef.current = 0;
-    totalRef.current = { usd: 0, chars: 0, tokensIn: 0, tokensOut: 0, sttSec: 0 };
+    totalRef.current = { usd: 0, chars: 0, credits: 0, tokensIn: 0, tokensOut: 0, sttSec: 0 };
     lessonRef.current = { id: crypto.randomUUID(), ...lesson, options };
 
     try {

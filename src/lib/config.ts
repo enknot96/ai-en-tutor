@@ -30,6 +30,12 @@ export const PRICES = {
   sttPerMin: 0.0045, // gpt-transcribe
   llmInPerM: 0.75, // gpt-5.4-mini input per 1M tokens (column order is an assumption)
   llmOutPerM: 4.5, // gpt-5.4-mini output per 1M tokens
-  ttsPer1kChars: 0.04, // Flash v2.5, v3 Conversational, v4 Turbo
   livePerMin: 0.05, // gpt-live-1.1 active
 } as const;
+
+// ElevenLabs takes credits from the plan, not dollars per character.
+// 0.5 credit per character is only a guess: the first greeting (about 30 to 40 characters) used 15 credits.
+// Compare "tts credits" on the lesson screen with the dashboard and fix this number
+export const TTS_CREDITS_PER_CHAR = 0.5;
+// Price of one credit on the Creator plan ($22 for 121,000 credits, screenshot of 2026-11-29)
+export const CREDIT_USD = 22 / 121_000;

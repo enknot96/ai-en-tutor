@@ -1,6 +1,14 @@
 import { MODELS } from "@/lib/ai/models";
 import { GuardianSource } from "@/lib/articles/guardian";
-import { isTtsKey, MAX_REPLY_TOKENS, PRICES, TTS_MODELS, type TtsKey } from "@/lib/config";
+import {
+  CREDIT_USD,
+  isTtsKey,
+  MAX_REPLY_TOKENS,
+  PRICES,
+  TTS_CREDITS_PER_CHAR,
+  TTS_MODELS,
+  type TtsKey,
+} from "@/lib/config";
 import { buildCascadeInstructions } from "@/lib/lesson/instructions";
 import { QUESTION_COUNT } from "@/lib/lesson/questions";
 import { japaneseRatio, SOS_RATIO } from "@/lib/voice/language";
@@ -217,12 +225,13 @@ export async function POST(request: Request) {
         const usage = await result.totalUsage;
         const inputTokens = usage.inputTokens ?? 0;
         const outputTokens = usage.outputTokens ?? 0;
+        const ttsCredits = ttsChars * TTS_CREDITS_PER_CHAR;
         const cost = {
           stt: (sttSec / 60) * PRICES.sttPerMin,
           llm:
             (inputTokens / 1_000_000) * PRICES.llmInPerM +
             (outputTokens / 1_000_000) * PRICES.llmOutPerM,
-          tts: (ttsChars / 1000) * PRICES.ttsPer1kChars,
+          tts: ttsCredits * CREDIT_USD,
         };
         const metrics = {
           stt_ms: Math.round(sttMs),
@@ -233,6 +242,7 @@ export async function POST(request: Request) {
           first_audio_ms: firstAudioMs === null ? null : Math.round(firstAudioMs),
           server_total_ms: Math.round(performance.now() - t0),
           tts_chars: ttsChars,
+          tts_credits: ttsCredits,
           input_tokens: inputTokens,
           output_tokens: outputTokens,
           cost_usd: { ...cost, total: cost.stt + cost.llm + cost.tts },
